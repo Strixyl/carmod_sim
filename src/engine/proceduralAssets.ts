@@ -951,6 +951,100 @@ export function createPlateTexture(
   return tex;
 }
 
+export type LicensePlateStyle = 'jdm-white' | 'show-dark';
+
+/**
+ * Generates an authentic customizable Japanese license plate (green-on-white embossed JDM plate
+ * with top-left prefecture seal & mounting bolts) OR a dark LB★WORKS show plate.
+ */
+export function createJapanesePlateTexture(
+  region: string,
+  code: string,
+  style: LicensePlateStyle = 'jdm-white',
+  options?: { width?: number; height?: number }
+): THREE.CanvasTexture {
+  const width = options?.width ?? 512;
+  const height = options?.height ?? 160;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+
+  const cleanRegion = (region.trim() || '品川 300').slice(0, 14);
+  const cleanCode = (code.trim() || '35-00').slice(0, 12);
+
+  if (style === 'show-dark') {
+    ctx.fillStyle = '#0e1117';
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(5, 5, width - 10, height - 10);
+
+    ctx.fillStyle = '#d91c28';
+    ctx.fillRect(0, height - 9, width, 9);
+
+    ctx.fillStyle = 'rgba(203, 213, 225, 0.8)';
+    ctx.font = `600 ${Math.round(height * 0.2)}px "JetBrains Mono", "Inter", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(cleanRegion.toUpperCase(), width / 2, height * 0.27);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = `800 ${Math.round(height * 0.44)}px "Outfit", "Inter", sans-serif`;
+    ctx.fillText(cleanCode.toUpperCase(), width / 2, height * 0.64);
+  } else {
+    // Classic Japanese white aluminum plate with deep JDM green typography & embossed rim
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
+    bgGrad.addColorStop(0, '#f8fafc');
+    bgGrad.addColorStop(1, '#e4e9f0');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(5, 5, width - 10, height - 10);
+
+    ctx.strokeStyle = 'rgba(15, 81, 50, 0.28)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(11, 11, width - 22, height - 22);
+
+    // Top-left Prefecture Seal & Top-right Mounting Bolt
+    ctx.fillStyle = '#94a3b8';
+    ctx.beginPath();
+    ctx.arc(width * 0.16, height * 0.24, Math.max(5, height * 0.065), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#64748b';
+    ctx.beginPath();
+    ctx.arc(width * 0.84, height * 0.24, Math.max(4, height * 0.045), 0, Math.PI * 2);
+    ctx.fill();
+
+    // Forest-green JDM region header (e.g. 品川 300)
+    ctx.fillStyle = '#0d5b34';
+    ctx.font = `700 ${Math.round(height * 0.23)}px "Outfit", "Inter", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(cleanRegion, width / 2, height * 0.26);
+
+    // Subtle hiragana character on the left of the plate number
+    ctx.font = `700 ${Math.round(height * 0.22)}px "Inter", sans-serif`;
+    ctx.fillText('れ', width * 0.14, height * 0.68);
+
+    // Bold JDM main plate number
+    ctx.font = `800 ${Math.round(height * 0.48)}px "JetBrains Mono", "Outfit", monospace`;
+    ctx.fillText(cleanCode, width * 0.54, height * 0.68);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
 /**
  * Generates iconic red/silver GT-R emblem badge texture.
  */

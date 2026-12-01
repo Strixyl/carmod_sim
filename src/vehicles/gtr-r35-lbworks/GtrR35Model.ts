@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { PaintOption, TrimOption } from '../data/vehicleConfig';
 import {
   AutomotivePaintTextures,
   CarbonTextureSet,
@@ -10,28 +9,36 @@ import {
   createGtrBadgeTexture,
   createHoneycombGrilleTexture,
   createIntercoolerCoreTextures,
+  createJapanesePlateTexture,
   createLiveryDecalTexture,
   createPlateTexture,
   createR35DashboardTexture,
   createRearDefrosterTexture,
   createTireSidewallTextures,
   createTireTreadTextures,
-} from './proceduralAssets';
+  LicensePlateStyle,
+} from '../../engine/proceduralAssets';
+import {
+  buildSymmetricLoft,
+  createAirfoilBladeGeometry,
+  createHelicalSpringGeometry,
+  createOverfenderGeometry,
+  createPipeMesh,
+  createTireGeometry,
+  easeInOutCubic,
+  ZStation,
+} from '../shared/geometryUtils';
+import {
+  CalloutAnchorSpec,
+  CarInteractiveZone,
+  IVehicleModel,
+  PaintOption,
+  TrimOption,
+  VehicleViewMode,
+  VehicleVisualUpdateOptions,
+} from '../types';
 
-export type VehicleViewMode = 'showcase' | 'wireframe' | 'xray';
-
-export interface CalloutAnchorSpec {
-  id: string;
-  label: string;
-  detail: string;
-  object: THREE.Object3D;
-  localOffset: THREE.Vector3;
-}
-
-interface ZStation {
-  z: number;
-  profile: Array<[number, number]>; // [x >= 0, y] from bottom-center to top-center
-}
+export type { CalloutAnchorSpec, CarInteractiveZone, VehicleViewMode };
 
 interface WheelAssembly {
   knuckle: THREE.Group;
@@ -40,6 +47,7 @@ interface WheelAssembly {
   isFront: boolean;
   isLeft: boolean;
   radius: number;
+  baseCamber: number;
   basePos: THREE.Vector3;
   explodeOffset: THREE.Vector3;
 }
@@ -69,265 +77,7 @@ interface TrackedMeshRecord {
   cadLines?: THREE.LineSegments;
 }
 
-/**
- * Builds a smooth symmetrical automotive body mesh by Catmull-Rom interpolating
- * cross-section stations along Z and mirroring across X = 0.
- */
-function buildSymmetricLoft(
-  stations: ZStation[],
-  zSamples = 56,
-  options?: { capRear?: boolean; capFront?: boolean }
-): THREE.BufferGeometry {
-  const capRear = options?.capRear ?? true;
-  const capFront = options?.capFront ?? true;
-  const numPts = stations[0].profile.length;
-  const curves: THREE.CatmullRomCurve3[] = [];
-
-  for (let p = 0; p < numPts; p++) {
-    const ctrlPts = stations.map((s) => new THREE.Vector3(s.profile[p][0], s.profile[p][1], s.z));
-    curves.push(new THREE.CatmullRomCurve3(ctrlPts, false, 'centripetal', 0.45));
-  }
-
-  const sampleRing = (t: number): Array<[number, number, number]> => {
-    const rightPts: Array<[number, number, number]> = [];
-    for (let p = 0; p < numPts; p++) {
-      const v = curves[p].getPoint(t);
-      rightPts.push([Math.max(0, v.x), v.y, v.z]);
-    }
-    const ring: Array<[number, number, number]> = [];
-    for (let p = 0; p < numPts; p++) {
-      ring.push(rightPts[p]);
-    }
-    for (let p = numPts - 2; p >= 0; p--) {
-      ring.push([-rightPts[p][0], rightPts[p][1], rightPts[p][2]]);
-    }
-    return ring;
-  };
-
-  const rings: Array<Array<[number, number, number]>> = [];
-  for (let i = 0; i <= zSamples; i++) {
-    rings.push(sampleRing(i / zSamples));
-  }
-
-  const ringLen = rings[0].length;
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-
-  for (let i = 0; i <= zSamples; i++) {
-    const vCoord = i / zSamples;
-    for (let j = 0; j < ringLen; j++) {
-      const [x, y, z] = rings[i][j];
-      positions.push(x, y, z);
-      uvs.push(j / (ringLen - 1), vCoord);
-    }
-  }
-
-  for (let i = 0; i < zSamples; i++) {
-    for (let j = 0; j < ringLen - 1; j++) {
-      const a = i * ringLen + j;
-      const b = (i + 1) * ringLen + j;
-      const c = (i + 1) * ringLen + (j + 1);
-      const d = i * ringLen + (j + 1);
-      indices.push(a, d, b);
-      indices.push(b, d, c);
-    }
-  }
-
-  const addCap = (ringIndex: number, flip: boolean) => {
-    const ring = rings[ringIndex];
-    let cx = 0;
-    let cy = 0;
-    let cz = 0;
-    for (const [x, y, z] of ring) {
-      cx += x;
-      cy += y;
-      cz += z;
-    }
-    cx /= ring.length;
-    cy /= ring.length;
-    cz /= ring.length;
-
-    const centerIdx = positions.length / 3;
-    positions.push(cx, cy, cz);
-    uvs.push(0.5, 0.5);
-
-    const baseOffset = ringIndex * ringLen;
-    for (let j = 0; j < ringLen - 1; j++) {
-      const a = baseOffset + j;
-      const b = baseOffset + j + 1;
-      if (flip) {
-        indices.push(centerIdx, b, a);
-      } else {
-        indices.push(centerIdx, a, b);
-      }
-    }
-  };
-
-  if (capRear) addCap(0, true);
-  if (capFront) addCap(zSamples, false);
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/**
- * Builds a Liberty Walk widebody overfender flare arch with smooth outer taper.
- */
-function createOverfenderGeometry(
-  innerR: number,
-  outerR: number,
-  depth: number,
-  startAngle: number,
-  endAngle: number,
-  segments = 34
-): THREE.BufferGeometry {
-  const shape = new THREE.Shape();
-  for (let i = 0; i <= segments; i++) {
-    const a = startAngle + (i / segments) * (endAngle - startAngle);
-    const x = Math.cos(a) * outerR;
-    const y = Math.sin(a) * outerR;
-    if (i === 0) shape.moveTo(x, y);
-    else shape.lineTo(x, y);
-  }
-  for (let i = segments; i >= 0; i--) {
-    const a = startAngle + (i / segments) * (endAngle - startAngle);
-    shape.lineTo(Math.cos(a) * innerR, Math.sin(a) * innerR);
-  }
-  shape.closePath();
-
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth,
-    bevelEnabled: true,
-    bevelThickness: 0.032,
-    bevelSize: 0.028,
-    bevelSegments: 4,
-    curveSegments: 24,
-  });
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/**
- * Builds a true inverted-camber motorsport airfoil wing blade via ExtrudeGeometry.
- */
-function createAirfoilBladeGeometry(
-  span: number,
-  chord: number,
-  thickness: number
-): THREE.BufferGeometry {
-  const shape = new THREE.Shape();
-  const halfC = chord / 2;
-  shape.moveTo(halfC, 0.0);
-  shape.bezierCurveTo(
-    halfC * 0.85,
-    thickness * 0.58,
-    -halfC * 0.15,
-    thickness * 0.52,
-    -halfC,
-    thickness * 0.42
-  );
-  shape.lineTo(-halfC, thickness * 0.16);
-  shape.bezierCurveTo(
-    -halfC * 0.25,
-    -thickness * 0.36,
-    halfC * 0.62,
-    -thickness * 0.65,
-    halfC,
-    0.0
-  );
-
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: span,
-    bevelEnabled: true,
-    bevelThickness: 0.008,
-    bevelSize: 0.006,
-    bevelSegments: 3,
-    curveSegments: 24,
-  });
-  geo.translate(0, 0, -span / 2);
-  geo.rotateY(-Math.PI / 2);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/**
- * Builds a sleek rounded-shoulder tire profile using LatheGeometry.
- */
-function createTireGeometry(radius: number, width: number): THREE.BufferGeometry {
-  const halfW = width / 2;
-  const innerR = radius * 0.68;
-  const pts: THREE.Vector2[] = [
-    new THREE.Vector2(innerR, -halfW * 0.92),
-    new THREE.Vector2(radius * 0.93, -halfW),
-    new THREE.Vector2(radius * 0.985, -halfW * 0.88),
-    new THREE.Vector2(radius, -halfW * 0.62),
-    new THREE.Vector2(radius, halfW * 0.62),
-    new THREE.Vector2(radius * 0.985, halfW * 0.88),
-    new THREE.Vector2(radius * 0.93, halfW),
-    new THREE.Vector2(innerR, halfW * 0.92),
-  ];
-  const geo = new THREE.LatheGeometry(pts, 44);
-  geo.rotateZ(Math.PI / 2);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/**
- * Builds a helical coilover spring TubeGeometry.
- */
-function createHelicalSpringGeometry(
-  coilRadius: number,
-  wireRadius: number,
-  height: number,
-  turns = 6.5
-): THREE.BufferGeometry {
-  const pts: THREE.Vector3[] = [];
-  const steps = Math.round(turns * 16);
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const angle = t * turns * Math.PI * 2;
-    pts.push(
-      new THREE.Vector3(
-        Math.cos(angle) * coilRadius,
-        -height / 2 + t * height,
-        Math.sin(angle) * coilRadius
-      )
-    );
-  }
-  const curve = new THREE.CatmullRomCurve3(pts);
-  return new THREE.TubeGeometry(curve, steps, wireRadius, 8, false);
-}
-
-/**
- * Helper to create a smooth bent metallic pipe or wiring loom along 3D control points.
- */
-function createPipeMesh(
-  points: THREE.Vector3[],
-  radius: number,
-  material: THREE.Material,
-  tubularSegments = 24,
-  radialSegments = 10
-): THREE.Mesh {
-  const curve = new THREE.CatmullRomCurve3(points);
-  const geo = new THREE.TubeGeometry(curve, tubularSegments, radius, radialSegments, false);
-  const mesh = new THREE.Mesh(geo, material);
-  mesh.castShadow = true;
-  return mesh;
-}
-
-/**
- * Cubic ease-in-out curve for the 2-second Exploded View assembly choreography.
- */
-function easeInOutCubic(t: number): number {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-}
-
-export class GtrCarModel {
+export class GtrCarModel implements IVehicleModel {
   public readonly root = new THREE.Group();
   public readonly chassisGroup = new THREE.Group();
 
@@ -424,6 +174,10 @@ export class GtrCarModel {
   private headlightBeamMeshes: THREE.Mesh[] = [];
   private headlightBeamMats: THREE.ShaderMaterial[] = [];
   private headSpotCenter?: THREE.SpotLight;
+  private exhaustFlashLight?: THREE.PointLight;
+  private projectorCoreMat?: THREE.MeshStandardMaterial;
+  private frontPlateMat?: THREE.MeshBasicMaterial;
+  private rearPlateMat?: THREE.MeshBasicMaterial;
   private contactShadowMesh?: THREE.Mesh;
 
   // Motion & inspection animation state
@@ -433,16 +187,20 @@ export class GtrCarModel {
   private targetPaintColor = new THREE.Color('#EDF0F5');
   private isRoofCarbon = false;
   private headlightsOn = true;
+  private driveLightsActive = false;
+  private headlightFlashTimer = 0;
   private currentBrakeIntensity = 0;
   private frontBrakeHeat = 0;
   private rearBrakeHeat = 0;
   private thermalColorTemp = new THREE.Color();
 
-  // Interactive Showroom toggles (Hood, Doors, Exploded View, View Mode)
+  // Interactive Showroom toggles (Hood, Doors, AirRex Stance, Exploded View, View Mode)
   private hoodOpen = false;
   private hoodAngle = 0;
   private doorsOpen = false;
   private doorAngle = 0;
+  private airOut = false;
+  private airOutProgress = 0;
 
   private explodedTarget = false;
   private explodeLinearT = 0; // 0 -> 1 over 2.0 seconds
@@ -2041,9 +1799,10 @@ export class GtrCarModel {
       height: 112,
       border: true,
     });
+    this.frontPlateMat = new THREE.MeshBasicMaterial({ map: frontPlateTex });
     const frontPlate = new THREE.Mesh(
       new THREE.PlaneGeometry(0.46, 0.072),
-      new THREE.MeshBasicMaterial({ map: frontPlateTex })
+      this.frontPlateMat
     );
     frontPlate.userData.skipCadEdges = true;
     frontPlate.position.set(0, 0.365, 2.374);
@@ -2151,6 +1910,7 @@ export class GtrCarModel {
       emissiveIntensity: 3.0,
       roughness: 0.06,
     });
+    this.projectorCoreMat = projectorCoreMat;
     const projectorLensMat = new THREE.MeshPhysicalMaterial({
       color: 0xe6f2ff,
       metalness: 0.12,
@@ -2204,6 +1964,7 @@ export class GtrCarModel {
 
     for (const side of [-1, 1]) {
       const hlGroup = new THREE.Group();
+      hlGroup.userData.interactiveZone = 'front';
       hlGroup.position.set(side * 0.67, 0.632, 2.03);
       hlGroup.rotation.order = 'YXZ';
       hlGroup.rotation.y = -side * 0.24;
@@ -2364,9 +2125,10 @@ export class GtrCarModel {
       height: 160,
       border: true,
     });
+    this.rearPlateMat = new THREE.MeshBasicMaterial({ map: rearPlateTex });
     const rearPlate = new THREE.Mesh(
       new THREE.PlaneGeometry(0.42, 0.13),
-      new THREE.MeshBasicMaterial({ map: rearPlateTex })
+      this.rearPlateMat
     );
     rearPlate.userData.skipCadEdges = true;
     rearPlate.rotation.y = Math.PI;
@@ -3527,6 +3289,7 @@ export class GtrCarModel {
         isFront: spec.isFront,
         isLeft: spec.isLeft,
         radius: spec.radius,
+        baseCamber: spec.camber,
         basePos: knuckle.position.clone(),
         explodeOffset: new THREE.Vector3(outDir * 0.94, -0.02, spec.isFront ? 0.16 : -0.16),
       });
@@ -3639,6 +3402,14 @@ export class GtrCarModel {
     spotCenter.target = spotTarget;
     this.chassisGroup.add(spotCenter);
     this.headSpotCenter = spotCenter;
+
+    // Transient warm backfire flash PointLight illuminating the wet road behind quad titanium exhausts
+    const exhaustLight = new THREE.PointLight(0xff7426, 0, 7.5, 2.0);
+    exhaustLight.castShadow = false;
+    exhaustLight.visible = false;
+    exhaustLight.position.set(0, 0.38, -2.62);
+    this.chassisGroup.add(exhaustLight);
+    this.exhaustFlashLight = exhaustLight;
   }
 
   /**
@@ -3887,6 +3658,51 @@ export class GtrCarModel {
     this.doorsOpen = open;
   }
 
+  public setAirOut(enabled: boolean) {
+    this.airOut = enabled;
+  }
+
+  public getAirOut(): boolean {
+    return this.airOut;
+  }
+
+  public getHoodOpen(): boolean {
+    return this.hoodOpen;
+  }
+
+  public getDoorsOpen(): boolean {
+    return this.doorsOpen;
+  }
+
+  public flashHeadlights() {
+    this.headlightFlashTimer = 0.56;
+  }
+
+  /**
+   * Maps a raycasted 3D object on the GT-R to a clickable showroom interactive zone.
+   */
+  public getInteractiveZone(obj: THREE.Object3D): CarInteractiveZone | null {
+    if (obj === this.contactShadowMesh) return null;
+    for (let i = 0; i < this.headlightBeamMeshes.length; i++) {
+      if (obj === this.headlightBeamMeshes[i]) return null;
+    }
+
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      const tagged = cur.userData?.interactiveZone as CarInteractiveZone | undefined;
+      if (tagged) return tagged;
+      if (cur === this.hoodAssemblyGroup) return 'hood';
+      if (cur === this.doorAssemblyL || cur === this.doorAssemblyR) return 'doors';
+      if (cur === this.engineGroup) return 'engine';
+      if (cur === this.frontFasciaGroup) return 'front';
+      for (let i = 0; i < this.wheels.length; i++) {
+        if (cur === this.wheels[i].knuckle) return 'wheels';
+      }
+      cur = cur.parent;
+    }
+    return null;
+  }
+
   public getCalloutAnchors(): CalloutAnchorSpec[] {
     return this.calloutAnchors;
   }
@@ -3980,7 +3796,33 @@ export class GtrCarModel {
     this.targetRideHeight = v.rideHeightOffset;
   }
 
+  public setLicensePlateText(
+    region: string,
+    code: string,
+    style: LicensePlateStyle = 'jdm-white'
+  ) {
+    if (this.frontPlateMat) {
+      const oldMap = this.frontPlateMat.map;
+      this.frontPlateMat.map = createJapanesePlateTexture(region, code, style, {
+        width: 512,
+        height: 112,
+      });
+      this.frontPlateMat.needsUpdate = true;
+      oldMap?.dispose();
+    }
+    if (this.rearPlateMat) {
+      const oldMap = this.rearPlateMat.map;
+      this.rearPlateMat.map = createJapanesePlateTexture(region, code, style, {
+        width: 512,
+        height: 160,
+      });
+      this.rearPlateMat.needsUpdate = true;
+      oldMap?.dispose();
+    }
+  }
+
   public setDriveModeLights(active: boolean, headlightsOn = true) {
+    this.driveLightsActive = active;
     this.headlightsOn = headlightsOn;
     const isOn = active && headlightsOn;
     const beamIntensity = isOn ? 0.25 : 0.0;
@@ -3997,6 +3839,9 @@ export class GtrCarModel {
       this.headSpotCenter.intensity = spotIntensity;
     }
     this.drlMat.emissiveIntensity = headlightsOn ? (active ? 4.4 : 3.2) : 0.4;
+    if (this.projectorCoreMat) {
+      this.projectorCoreMat.emissiveIntensity = headlightsOn ? 3.0 : 0.3;
+    }
   }
 
   public getHeadlightsOn(): boolean {
@@ -4046,6 +3891,17 @@ export class GtrCarModel {
       const scaleXY = 0.75 + clamped * 0.45;
       m.scale.set(scaleXY, scaleZ, scaleXY);
       mat.color.setHex(flicker > 0.88 ? 0x7dd3fc : 0xff6b1a);
+    }
+    if (this.exhaustFlashLight) {
+      if (showFlames) {
+        const flashFlicker = 0.72 + Math.sin(time * 58) * 0.28;
+        this.exhaustFlashLight.visible = true;
+        this.exhaustFlashLight.intensity = clamped * flashFlicker * 13.5;
+        this.exhaustFlashLight.color.setHex(flashFlicker > 0.9 ? 0x9bd7ff : 0xff6b1a);
+      } else {
+        this.exhaustFlashLight.visible = false;
+        this.exhaustFlashLight.intensity = 0;
+      }
     }
   }
 
@@ -4142,21 +3998,7 @@ export class GtrCarModel {
     this.clusterTex.needsUpdate = true;
   }
 
-  public updateVisuals(
-    dt: number,
-    options?: {
-      steerAngle?: number;
-      linearSpeed?: number;
-      pitch?: number;
-      roll?: number;
-      heave?: number;
-      wheelSpinOmegas?: readonly [number, number, number, number];
-      wheelSuspCompressions?: readonly [number, number, number, number]; // delta compression from static rest (m)
-      wheelGroundOffsets?: readonly [number, number, number, number]; // exact per-wheel ground height relative to root.position.y
-      directPhysicsPose?: boolean;
-      contactShadowScale?: number; // softens underbody contact shadow in Drive Mode / Snow Pass
-    }
-  ) {
+  public updateVisuals(dt: number, options?: VehicleVisualUpdateOptions) {
     // Smooth paint interpolation
     if (!this.currentPaintColor.equals(this.targetPaintColor)) {
       this.currentPaintColor.lerp(this.targetPaintColor, Math.min(1, dt * 8));
@@ -4214,6 +4056,31 @@ export class GtrCarModel {
       }
     }
 
+    // Interactive double high-beam headlight flash pulse in Showroom mode
+    if (this.headlightFlashTimer > 0) {
+      this.headlightFlashTimer = Math.max(0, this.headlightFlashTimer - dt);
+      const t = 0.56 - this.headlightFlashTimer;
+      // Two crisp high-beam flashes (0..0.14s and 0.24..0.44s)
+      const pulseA = t >= 0 && t < 0.14 ? Math.sin((t / 0.14) * Math.PI) : 0;
+      const pulseB = t >= 0.24 && t < 0.46 ? Math.sin(((t - 0.24) / 0.22) * Math.PI) : 0;
+      const flash = Math.max(pulseA, pulseB);
+
+      const baseDrl = this.headlightsOn ? (this.driveLightsActive ? 4.4 : 3.2) : 0.4;
+      this.drlMat.emissiveIntensity = baseDrl + flash * 6.5;
+      if (this.projectorCoreMat) {
+        this.projectorCoreMat.emissiveIntensity = (this.headlightsOn ? 3.0 : 0.3) + flash * 10.0;
+      }
+      if (!this.driveLightsActive) {
+        const showFlashBeam = flash > 0.05;
+        for (let i = 0; i < this.headlightBeamMeshes.length; i++) {
+          this.headlightBeamMeshes[i].visible = showFlashBeam;
+        }
+        for (let i = 0; i < this.headlightBeamMats.length; i++) {
+          this.headlightBeamMats[i].uniforms.uIntensity.value = flash * 0.22;
+        }
+      }
+    }
+
     // Articulated Vented Hood & Doors
     const targetHood = this.hoodOpen ? -0.78 : 0;
     this.hoodAngle = THREE.MathUtils.lerp(this.hoodAngle, targetHood, Math.min(1, dt * 6.5));
@@ -4223,6 +4090,16 @@ export class GtrCarModel {
     this.doorAngle = THREE.MathUtils.lerp(this.doorAngle, targetDoor, Math.min(1, dt * 6.5));
     this.doorPivotL.rotation.y = -this.doorAngle;
     this.doorPivotR.rotation.y = this.doorAngle;
+
+    // AirRex Pneumatic Air-Suspension Bag Drop (drops body onto widebody fenders + adds stance negative camber)
+    const airTarget = this.airOut ? 1 : 0;
+    const airRate = this.airOut ? 4.4 : 3.2; // Faster solenoid dump down, steady compressor lift up
+    this.airOutProgress = THREE.MathUtils.lerp(
+      this.airOutProgress,
+      airTarget,
+      Math.min(1, dt * airRate)
+    );
+    const airDropOffset = -0.056 * this.airOutProgress;
 
     // Suspension heave, pitch & roll (either spring-damper integrated directly from 120Hz physics or smoothed in showroom)
     this.baseRideHeight = THREE.MathUtils.lerp(
@@ -4241,7 +4118,7 @@ export class GtrCarModel {
     } else {
       this.chassisGroup.position.y = THREE.MathUtils.lerp(
         this.chassisGroup.position.y,
-        this.baseRideHeight + targetHeave,
+        this.baseRideHeight + airDropOffset + targetHeave,
         Math.min(1, dt * 10)
       );
       this.chassisGroup.rotation.x = THREE.MathUtils.lerp(
@@ -4291,8 +4168,15 @@ export class GtrCarModel {
         w.spinGroup.rotation.x += (speed * dt) / w.radius;
       }
 
+      // Dynamic Liberty Walk negative camber tuck when aired out on AirRex bags
+      const extraCamber =
+        (w.isLeft ? -1 : 1) * (w.isFront ? 0.052 : 0.072) * this.airOutProgress;
+      w.camberGroup.rotation.z = w.baseCamber + extraCamber;
+
       // Independent vertical wheel knuckle travel + coilover spring & control arm articulation!
-      const compDelta = suspComps ? THREE.MathUtils.clamp(suspComps[i], -0.075, 0.095) : 0;
+      const compDelta = suspComps
+        ? THREE.MathUtils.clamp(suspComps[i], -0.075, 0.095)
+        : this.airOutProgress * 0.056;
       if (this.explodeEased < 0.01) {
         const cornerY = targetHeave - w.basePos.z * targetPitch + w.basePos.x * targetRoll;
         if (groundOffsets) {
@@ -4300,7 +4184,7 @@ export class GtrCarModel {
           const tireY = Math.max(groundOffsets[i], cornerY - 0.088);
           w.knuckle.position.y = w.basePos.y + tireY;
         } else {
-          const groundContactY = THREE.MathUtils.clamp(cornerY + compDelta, -0.06, 0.11);
+          const groundContactY = THREE.MathUtils.clamp(cornerY + (suspComps ? compDelta : 0), -0.06, 0.11);
           w.knuckle.position.y = w.basePos.y + groundContactY;
         }
       }

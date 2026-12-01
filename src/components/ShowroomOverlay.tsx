@@ -1,14 +1,21 @@
 import {
   ArrowRight,
+  ArrowsDownUp,
   Blueprint,
+  Camera,
+  Car,
   CarProfile,
   Check,
   CloudRain,
+  Code,
   Cube,
   DoorOpen,
   Eye,
+  FilmSlate,
   Flame,
+  IdentificationCard,
   Lightning,
+  LinkSimple,
   MoonStars,
   Pause,
   Play,
@@ -19,25 +26,24 @@ import {
   Sun,
 } from '@phosphor-icons/react';
 import {
-  formatCurrency,
-  PAINT_OPTIONS,
-  PaintOption,
-  TRIM_OPTIONS,
-  TrimOption,
-  VEHICLE_IDENTITY,
-} from '../data/vehicleConfig';
-import {
   GraphicsQuality,
   ShowroomPresetKey,
   StudioEnvironmentId,
   VehicleViewMode,
 } from '../engine/ShowroomEngine';
+import {
+  formatCurrency,
+  PaintOption,
+  TrimOption,
+  VehicleDefinition,
+} from '../vehicles/types';
 import { AnimatedNumber } from './AnimatedNumber';
 
 export type CameraPresetKey = ShowroomPresetKey;
 
 interface ShowroomOverlayProps {
   visible: boolean;
+  selectedVehicle: VehicleDefinition;
   selectedPaint: PaintOption;
   selectedTrim: TrimOption;
   studioEnv: StudioEnvironmentId;
@@ -46,9 +52,14 @@ interface ShowroomOverlayProps {
   exploded: boolean;
   hoodOpen: boolean;
   doorsOpen: boolean;
+  airOut: boolean;
   isRevving: boolean;
   autoRotate: boolean;
   activePreset: CameraPresetKey;
+  linkCopied: boolean;
+  tourActive: boolean;
+  tourCaption: string | null;
+  techOpen: boolean;
   onSelectPaint: (paint: PaintOption) => void;
   onSelectTrim: (trim: TrimOption) => void;
   onSelectStudioEnv: (env: StudioEnvironmentId) => void;
@@ -57,9 +68,16 @@ interface ShowroomOverlayProps {
   onToggleExploded: () => void;
   onToggleHood: () => void;
   onToggleDoors: () => void;
+  onToggleAirOut: () => void;
+  onOpenPlateEditor: () => void;
   onRevEngine: () => void;
   onSelectPreset: (preset: CameraPresetKey) => void;
   onToggleAutoRotate: () => void;
+  onToggleTour: () => void;
+  onToggleTechDrawer: () => void;
+  onOpenGarage: () => void;
+  onOpenPhotoMode: () => void;
+  onCopyBuildLink: () => void;
   onOpenBlueprint: () => void;
   onEnterDrive: () => void;
 }
@@ -97,6 +115,7 @@ const XRAY_LEGEND = [
 
 export function ShowroomOverlay({
   visible,
+  selectedVehicle,
   selectedPaint,
   selectedTrim,
   studioEnv,
@@ -105,9 +124,14 @@ export function ShowroomOverlay({
   exploded,
   hoodOpen,
   doorsOpen,
+  airOut,
   isRevving,
   autoRotate,
   activePreset,
+  linkCopied,
+  tourActive,
+  tourCaption,
+  techOpen,
   onSelectPaint,
   onSelectTrim,
   onSelectStudioEnv,
@@ -116,13 +140,21 @@ export function ShowroomOverlay({
   onToggleExploded,
   onToggleHood,
   onToggleDoors,
+  onToggleAirOut,
+  onOpenPlateEditor,
   onRevEngine,
   onSelectPreset,
   onToggleAutoRotate,
+  onToggleTour,
+  onToggleTechDrawer,
+  onOpenGarage,
+  onOpenPhotoMode,
+  onCopyBuildLink,
   onOpenBlueprint,
   onEnterDrive,
 }: ShowroomOverlayProps) {
   const isLightStudio = studioEnv === 'cyclorama';
+  const identity = selectedVehicle.identity;
 
   const renderEnvIcon = (id: StudioEnvironmentId) => {
     if (id === 'obsidian') return <MoonStars size={14} weight="regular" aria-hidden="true" />;
@@ -204,6 +236,29 @@ export function ShowroomOverlay({
         <div className="top-actions">
           <button
             type="button"
+            className="utility-btn is-garage-btn"
+            onClick={onOpenGarage}
+            aria-label="Open multi-car garage"
+            title="Switch vehicle / browse garage roster (G)"
+          >
+            <Car size={15} weight="regular" aria-hidden="true" />
+            <span className="utility-btn-label">Garage</span>
+          </button>
+
+          <button
+            type="button"
+            className={`utility-btn ${tourActive ? 'is-active-toggle' : ''}`}
+            onClick={onToggleTour}
+            aria-pressed={tourActive}
+            aria-label={tourActive ? 'Stop cinematic auto-tour' : 'Play 16-second cinematic auto-tour'}
+            title="1-click 16s Cinematic Auto-Tour showcase reel (T)"
+          >
+            <FilmSlate size={15} weight={tourActive ? 'fill' : 'regular'} aria-hidden="true" />
+            <span className="utility-btn-label">{tourActive ? 'Stop' : 'Tour'}</span>
+          </button>
+
+          <button
+            type="button"
             className={`utility-btn ${exploded ? 'is-active-toggle' : ''}`}
             onClick={onToggleExploded}
             aria-pressed={exploded}
@@ -254,12 +309,52 @@ export function ShowroomOverlay({
           <button
             type="button"
             className="utility-btn"
-            onClick={onOpenBlueprint}
-            aria-label="Open original technical blueprint sheet"
+            onClick={onOpenPhotoMode}
+            aria-label="Open Studio Photo Mode"
+            title="Studio Photo Mode — lens, light rig & PNG export (P)"
           >
-            <Blueprint size={16} weight="regular" aria-hidden="true" />
-            <span className="utility-btn-label">Blueprint</span>
+            <Camera size={15} weight="regular" aria-hidden="true" />
+            <span className="utility-btn-label">Photo</span>
           </button>
+
+          <button
+            type="button"
+            className={`utility-btn ${linkCopied ? 'is-active-toggle' : ''}`}
+            onClick={onCopyBuildLink}
+            aria-label="Copy shareable build link"
+            title="Copy shareable link for this exact GT-R build"
+          >
+            {linkCopied ? (
+              <Check size={15} weight="bold" aria-hidden="true" />
+            ) : (
+              <LinkSimple size={15} weight="regular" aria-hidden="true" />
+            )}
+            <span className="utility-btn-label">{linkCopied ? 'Copied' : 'Share'}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`utility-btn ${techOpen ? 'is-active-toggle' : ''}`}
+            onClick={onToggleTechDrawer}
+            aria-pressed={techOpen}
+            aria-label="Toggle 100% procedural engine tech telemetry"
+            title="Live FPS, draw calls & 100% Procedural engine stats (I)"
+          >
+            <Code size={15} weight="bold" aria-hidden="true" />
+            <span className="utility-btn-label">Tech</span>
+          </button>
+
+          {identity.blueprintUrl && (
+            <button
+              type="button"
+              className="utility-btn"
+              onClick={onOpenBlueprint}
+              aria-label="Open original technical blueprint sheet"
+            >
+              <Blueprint size={16} weight="regular" aria-hidden="true" />
+              <span className="utility-btn-label">Blueprint</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -269,19 +364,19 @@ export function ShowroomOverlay({
         <section className="hero-identity" aria-label="Vehicle overview">
           <div className="hero-eyebrow">
             <span className="hero-eyebrow-accent" aria-hidden="true" />
-            <span>{VEHICLE_IDENTITY.edition}</span>
+            <span>{identity.edition}</span>
             <span className="hero-eyebrow-divider" aria-hidden="true">·</span>
-            <span>WIDEBODY CONCEPT</span>
+            <span>{identity.category}</span>
           </div>
 
           <h1 className="hero-title">
-            <span className="hero-brand">{VEHICLE_IDENTITY.brand}</span>
-            <span className="hero-model">{VEHICLE_IDENTITY.model}</span>
+            <span className="hero-brand">{identity.brand}</span>
+            <span className="hero-model">{identity.model}</span>
           </h1>
 
-          <p className="hero-tagline">{VEHICLE_IDENTITY.subtitle}</p>
+          <p className="hero-tagline">{identity.subtitle}</p>
 
-          <div className="hero-chassis-meta">{VEHICLE_IDENTITY.chassisCode}</div>
+          <div className="hero-chassis-meta">{identity.chassisCode}</div>
         </section>
 
         {/* Right: 4 Key Specs Counting Up on Page Load */}
@@ -325,7 +420,18 @@ export function ShowroomOverlay({
         </div>
       )}
 
-      {/* Compact Interactive Showroom Action Bar (Camera Views + Hood / Doors / Rev Engine) */}
+      {/* Floating Cinematic Auto-Tour Caption Pill */}
+      {tourActive && tourCaption && (
+        <div className="tour-caption-banner" role="status" aria-live="polite">
+          <span className="tour-pulse-dot" aria-hidden="true" />
+          <span className="tour-caption-text">{tourCaption}</span>
+          <button type="button" className="tour-stop-chip" onClick={onToggleTour}>
+            Stop
+          </button>
+        </div>
+      )}
+
+      {/* Compact Interactive Showroom Action Bar (Camera Views + Hood / Doors / Air Out / Plate / Rev Engine) */}
       <div className="showroom-action-strip" aria-label="Interactive vehicle actions">
         <nav className="camera-pills" aria-label="Camera angles">
           {CAMERA_VIEWS.map((view) => (
@@ -349,9 +455,10 @@ export function ShowroomOverlay({
             className={`action-pill ${hoodOpen ? 'is-active' : ''}`}
             aria-pressed={hoodOpen}
             onClick={onToggleHood}
+            title={`Open or close ${identity.hoodLabel.toLowerCase()} (H)`}
           >
             <CarProfile size={15} weight="regular" aria-hidden="true" />
-            <span>{hoodOpen ? 'Close Hood' : 'Hood'}</span>
+            <span>{hoodOpen ? `Close ${identity.hoodLabel}` : identity.hoodLabel}</span>
           </button>
 
           <button
@@ -359,6 +466,7 @@ export function ShowroomOverlay({
             className={`action-pill ${doorsOpen ? 'is-active' : ''}`}
             aria-pressed={doorsOpen}
             onClick={onToggleDoors}
+            title="Open or close doors (D)"
           >
             <DoorOpen size={15} weight="regular" aria-hidden="true" />
             <span>{doorsOpen ? 'Close Doors' : 'Doors'}</span>
@@ -366,12 +474,38 @@ export function ShowroomOverlay({
 
           <button
             type="button"
+            className={`action-pill is-air ${airOut ? 'is-active' : ''}`}
+            aria-pressed={airOut}
+            onClick={onToggleAirOut}
+            title="AirRex pneumatic air-suspension bag drop (A)"
+          >
+            <ArrowsDownUp size={15} weight={airOut ? 'bold' : 'regular'} aria-hidden="true" />
+            <span>{airOut ? 'Air Up' : 'Air Out'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="action-pill"
+            onClick={onOpenPlateEditor}
+            title="Customize front & rear Japanese license plates live (L)"
+          >
+            <IdentificationCard size={15} weight="regular" aria-hidden="true" />
+            <span>Plate</span>
+          </button>
+
+          <button
+            type="button"
             className={`action-pill is-rev ${isRevving ? 'is-revving' : ''}`}
             onClick={onRevEngine}
-            aria-label="Rev the twin-turbo VR38DETT V6 engine"
+            aria-label={`Rev the ${identity.engineLabel} engine`}
+            title={`Rev the ${identity.engineLabel} engine (Space)`}
           >
             <Flame size={15} weight={isRevving ? 'fill' : 'regular'} aria-hidden="true" />
-            <span>{isRevving ? '7,600 RPM' : 'Rev Engine'}</span>
+            <span>
+              {isRevving
+                ? `${Math.round(selectedVehicle.physics.redlineRpm / 100) * 100} RPM`
+                : 'Rev Engine'}
+            </span>
           </button>
         </div>
 
@@ -392,7 +526,7 @@ export function ShowroomOverlay({
           </div>
 
           <div className="paint-swatches" role="radiogroup" aria-label="Exterior paint color">
-            {PAINT_OPTIONS.map((paint) => {
+            {selectedVehicle.paints.map((paint) => {
               const isSelected = paint.id === selectedPaint.id;
               const isLight = paint.id === 'pearl-white';
               return (
@@ -436,7 +570,7 @@ export function ShowroomOverlay({
           </div>
 
           <div className="trim-grid" role="radiogroup" aria-label="Trim level">
-            {TRIM_OPTIONS.map((trim) => {
+            {selectedVehicle.trims.map((trim) => {
               const isSelected = trim.id === selectedTrim.id;
               return (
                 <button
@@ -461,7 +595,7 @@ export function ShowroomOverlay({
             type="button"
             className="drive-cta-btn"
             onClick={onEnterDrive}
-            aria-label={`Drive the configured ${selectedPaint.name} ${selectedTrim.name} Nissan GT-R R35`}
+            aria-label={`Drive the configured ${selectedPaint.name} ${selectedTrim.name} ${identity.brand} ${identity.model}`}
           >
             <SteeringWheel size={22} weight="bold" className="drive-cta-icon" aria-hidden="true" />
             <span className="drive-cta-text">DRIVE IT</span>

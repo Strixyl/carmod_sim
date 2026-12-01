@@ -6,26 +6,77 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ProjectedCallout } from '../components/ExplodedCallouts';
-import { PaintOption, TrimOption } from '../data/vehicleConfig';
+import { getVehicleEntry } from '../vehicles/registry';
+import {
+  CarInteractiveZone,
+  IVehicleModel,
+  PaintOption,
+  TrimOption,
+  VehicleDefinition,
+  VehicleViewMode,
+} from '../vehicles/types';
 import { EngineAudio, EngineAudioFrame } from './AudioEngine';
-import { GtrCarModel, VehicleViewMode } from './CarModel';
-import { DriveMapId, DriveWorld, SurfaceSample, SurfaceType } from './DriveWorld';
+import {
+  DriveMapId,
+  DriveWorld,
+  MinimapData,
+  SurfaceSample,
+  SurfaceType,
+  TrackCollisionResult,
+} from './DriveWorld';
+import { WeatherSystem } from './WeatherSystem';
 import {
   createDriveEnvironment,
   createSnowDriveEnvironment,
   createStudioEnvironment,
   createStudioFloorTextures,
+  LicensePlateStyle,
   StudioEnvironmentId,
   StudioFloorTextures,
 } from './proceduralAssets';
 
-export type { DriveMapId, StudioEnvironmentId, SurfaceType, VehicleViewMode };
+export type {
+  CarInteractiveZone,
+  DriveMapId,
+  LicensePlateStyle,
+  MinimapData,
+  StudioEnvironmentId,
+  SurfaceType,
+  VehicleViewMode,
+};
 export type AppMode = 'showroom' | 'drive';
 export type DriveCameraMode = 'chase' | 'cockpit' | 'hood' | 'cinematic';
 export type DriveHandlingMode = 'track' | 'drift';
+export type TransmissionMode = 'auto' | 'manual';
 export type GraphicsQuality = 'high' | 'performance';
 export type SpeedUnit = 'kmh' | 'mph';
 export type ShowroomPresetKey = 'hero' | 'front' | 'side' | 'rear' | 'interior';
+
+export interface EngineTechStats {
+  fps: number;
+  drawCalls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  dpr: number;
+  physicsHz: number;
+  graphicsQuality: GraphicsQuality;
+}
+
+export interface HoverZoneInfo {
+  zone: CarInteractiveZone;
+  label: string;
+  x: number;
+  y: number;
+}
+
+export interface PhotoModeSettings {
+  active: boolean;
+  focalLengthMm: number;
+  lightAngleDeg: number;
+  exposureOffset: number;
+  bloomStrength: number;
+}
 
 export interface DriveTelemetry {
   speedKmh: number;
@@ -37,12 +88,27 @@ export interface DriveTelemetry {
   isRevLimiting: boolean;
   awdFrontPct: number;
   handlingMode: DriveHandlingMode;
+  transmissionMode: TransmissionMode;
   driveMap: DriveMapId;
   surfaceType: SurfaceType;
   cameraMode: DriveCameraMode;
   headlightsOn: boolean;
   topSpeedKmh: number;
   distanceKm: number;
+  launchControlArmed: boolean;
+  zeroToHundredSec: number | null;
+  bestZeroToHundredSec: number | null;
+  lapNumber: number;
+  currentLapMs: number;
+  bestLapMs: number | null;
+  lastSectorLabel: string | null;
+  activeDriftScore: number;
+  driftMultiplier: number;
+  totalDriftScore: number;
+  driftLostFlash: boolean;
+  minimapX: number;
+  minimapY: number;
+  minimapHeadingDeg: number;
 }
 
 export interface ShowroomCameraPreset {
@@ -259,7 +325,7 @@ export class ShowroomEngine {
   private outputPass: OutputPass;
 
   private studioEnvs = new Map<StudioEnvironmentId, THREE.Texture>();
-  private driveEnv: THREE.Texture;
+  private driveEnv: THREE.Texture | null = null;
   private snowDriveEnv: THREE.Texture | null = null;
 
   private studioGroup = new THREE.Group();
@@ -275,8 +341,12 @@ export class ShowroomEngine {
   private gtaoExcludedObjects: THREE.Object3D[] = [];
   private gtaoSavedVisibility: boolean[] = [];
 
-  private driveWorld: DriveWorld;
-  private car: GtrCarModel;
+  private driveWorld: DriveWorld | null = null;
+  private weather: WeatherSystem | null = null;
+  private vehicleDef: VehicleDefinition;
+  private car: IVehicleModel | null = null;
+  private vehicleLoadToken = 0;
+  private isDisposed = false;
   private audio = new EngineAudio();
 
   private keyLight: THREE.DirectionalLight;
@@ -298,6 +368,10 @@ export class ShowroomEngine {
   private lastTime = 0;
   private elapsedTime = 0;
   private telemetryTimer = 0;
+  private fpsFrames = 0;
+  private fpsAccum = 0;
+  private currentFps = 60;
+  private plateConfig: { region: string; code: string; style: LicensePlateStyle } | null = null;
 
   // Showroom Rev Engine animation sequence
   private revActive = false;
@@ -354,12 +428,36 @@ export class ShowroomEngine {
   private isPointerDown = false;
   private pointerLastX = 0;
   private pointerLastY = 0;
+  private pointerDownX = 0;
+  private pointerDownY = 0;
+  private pointerMovedDist = 0;
+  private lastHoverRaycastMs = 0;
+  private currentHoverZone: CarInteractiveZone | null = null;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointerNdc = new THREE.Vector2();
   private userIdleTimer = 0;
+  private activePointers = new Map<number, { x: number; y: number }>();
+  private pinchStartDist = 0;
+  private pinchStartTargetDist = 0;
+  private introElapsed = 0;
+  private introActive = false;
+  private contextLost = false;
+
+  // Studio Photo Mode state (lens, rotatable lighting rig, exposure & bloom)
+  private photoMode: PhotoModeSettings = {
+    active: false,
+    focalLengthMm: 38,
+    lightAngleDeg: 0,
+    exposureOffset: 0,
+    bloomStrength: 0.38,
+  };
+  private currentLightAngleRad = 0;
 
   // 120Hz 4-Wheel Vehicle Dynamics State (Spring-Damper + Pacejka + ATTESA E-TS AWD + 6-Speed DCT)
   private readonly FIXED_DT = 1 / 120;
   private physicsAccumulator = 0;
   private handlingMode: DriveHandlingMode = 'track';
+  private transmissionMode: TransmissionMode = 'auto';
   private driveMap: DriveMapId = 'wangan';
   private speedUnit: SpeedUnit = 'kmh';
 
@@ -386,11 +484,11 @@ export class ShowroomEngine {
   private decelPopTimer = 0;
   private readonly prevWheelComp: [number, number, number, number] = [0.082, 0.082, 0.081, 0.081];
 
-  // Per-wheel states: [0: FL, 1: FR, 2: RL, 3: RR]
-  private readonly wheelLocalX = [0.865, -0.865, 0.875, -0.875] as const;
-  private readonly wheelLocalZ = [1.41, 1.41, -1.37, -1.37] as const;
-  private readonly wheelRadii = [0.345, 0.345, 0.352, 0.352] as const;
-  private readonly wheelWidths = [0.295, 0.295, 0.325, 0.325] as const;
+  // Per-wheel geometry & dynamics state: [0: FL, 1: FR, 2: RL, 3: RR] (populated from active VehicleDefinition!)
+  private wheelLocalX: [number, number, number, number] = [0.865, -0.865, 0.875, -0.875];
+  private wheelLocalZ: [number, number, number, number] = [1.41, 1.41, -1.37, -1.37];
+  private wheelRadii: [number, number, number, number] = [0.345, 0.345, 0.352, 0.352];
+  private wheelWidths: [number, number, number, number] = [0.295, 0.295, 0.325, 0.325];
   private readonly restComp = [0.082, 0.082, 0.081, 0.081] as const;
   private readonly prevSpringLen: [number, number, number, number] = [0.158, 0.158, 0.159, 0.159];
   private readonly wheelComp: [number, number, number, number] = [0.082, 0.082, 0.081, 0.081];
@@ -428,10 +526,17 @@ export class ShowroomEngine {
     surfaceType: 'asphalt',
     onKerb: false,
   };
+  private readonly trackCollision: TrackCollisionResult = {
+    clampedPos: new THREE.Vector3(),
+    hitWall: false,
+    wallNormal: new THREE.Vector3(),
+    contactPoint: new THREE.Vector3(),
+    progressT: 0,
+  };
 
-  // GR6 6-Speed DCT & VR38DETT Engine / ATTESA E-TS AWD State
-  private readonly gearRatios = [-3.2, 4.056, 2.301, 1.595, 1.248, 1.001, 0.796] as const;
-  private readonly finalDrive = 3.7;
+  // Dynamic Transmission & Engine / Drivetrain State (driven by active VehicleDefinition!)
+  private gearRatios: number[] = [-3.2, 4.056, 2.301, 1.595, 1.248, 1.001, 0.796];
+  private finalDrive = 3.7;
   private currentGear = 1;
   private dctShiftTimer = 0;
   private engineRpm = 1050;
@@ -447,6 +552,34 @@ export class ShowroomEngine {
   private topSpeedReached = 0;
   private totalDistanceM = 0;
   private smokeTimer = 0;
+
+  // R-Mode Launch Control, 0-100 km/h sprint timer, Wangan Lap/Sector & Drift Combo state
+  private launchArmed = false;
+  private launchSurgeTimer = 0;
+  private launchPopCooldown = 0;
+  private sprintActive = false;
+  private sprintTimerSec = 0;
+  private lastSprintResultSec: number | null = null;
+  private bestSprintSec: number | null = null;
+  private sprintDisplayTimer = 0;
+
+  private lapNumber = 1;
+  private currentLapMs = 0;
+  private bestLapMs: number | null = null;
+  private prevTrackT = 0;
+  private maxTrackTReached = 0;
+  private lastSectorLabel: string | null = null;
+  private sectorLabelTimer = 0;
+
+  private activeDriftScore = 0;
+  private driftDuration = 0;
+  private driftMultiplier = 1;
+  private driftGraceTimer = 0;
+  private totalDriftScore = 0;
+  private driftLostTimer = 0;
+  private wallHitDuringStep = false;
+  private readonly minimapPos = { x: 50, y: 50 };
+
   private driveCameraMode: DriveCameraMode = 'chase';
   private chaseCamPos = new THREE.Vector3();
   private chaseCamLook = new THREE.Vector3();
@@ -471,9 +604,15 @@ export class ShowroomEngine {
     vh: number
   ) => void;
   private onRevStateChange?: (revving: boolean) => void;
+  private onContextLostChange?: (lost: boolean) => void;
+  private onHoverZoneChange?: (hover: HoverZoneInfo | null) => void;
+  private onCarPartClick?: (zone: CarInteractiveZone) => void;
+  private onVehicleReady?: (callouts: Array<{ id: string; label: string; detail: string }>) => void;
+  private onUserInteraction?: () => void;
 
   constructor(
     container: HTMLElement,
+    initialVehicle: VehicleDefinition,
     initialPaint: PaintOption,
     initialTrim: TrimOption,
     callbacks?: {
@@ -486,14 +625,26 @@ export class ShowroomEngine {
         vh: number
       ) => void;
       onRevStateChange?: (revving: boolean) => void;
+      onContextLostChange?: (lost: boolean) => void;
+      onHoverZoneChange?: (hover: HoverZoneInfo | null) => void;
+      onCarPartClick?: (zone: CarInteractiveZone) => void;
+      onVehicleReady?: (callouts: Array<{ id: string; label: string; detail: string }>) => void;
+      onUserInteraction?: () => void;
     }
   ) {
     this.container = container;
+    this.vehicleDef = initialVehicle;
     this.currentTrim = initialTrim;
     this.onTelemetry = callbacks?.onTelemetry;
     this.onExitDriveRequest = callbacks?.onExitDriveRequest;
     this.onCalloutsFrame = callbacks?.onCalloutsFrame;
     this.onRevStateChange = callbacks?.onRevStateChange;
+    this.onContextLostChange = callbacks?.onContextLostChange;
+    this.onHoverZoneChange = callbacks?.onHoverZoneChange;
+    this.onCarPartClick = callbacks?.onCarPartClick;
+    this.onVehicleReady = callbacks?.onVehicleReady;
+    this.onUserInteraction = callbacks?.onUserInteraction;
+    this.applyVehicleProfiles(initialVehicle);
     this.reducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -529,7 +680,6 @@ export class ShowroomEngine {
     this.camera = new THREE.PerspectiveCamera(36, initW / initH, 0.08, 120);
 
     this.scene.environment = this.getOrCreateStudioEnv('obsidian');
-    this.driveEnv = createDriveEnvironment(this.renderer);
 
     const look = STUDIO_LOOKS.obsidian;
     this.hemiLight = new THREE.HemisphereLight(look.hemiSky, look.hemiGround, look.hemiIntensity);
@@ -561,30 +711,8 @@ export class ShowroomEngine {
     this.buildStudioStage(initW, initH);
     this.scene.add(this.studioGroup);
 
-    this.driveWorld = new DriveWorld();
-    this.scene.add(this.driveWorld.group);
-
-    this.car = new GtrCarModel(initialPaint, initialTrim);
-    this.scene.add(this.car.root);
-
-    // Collect transparent & helper meshes excluded from GTAOPass so they never rasterize as solid black boxes
-    this.gtaoExcludedObjects = [
-      ...this.car.getGtaoExcludedObjects(),
-      this.floorOverlayMesh,
-      this.studioRingGlow,
-      this.studioOuterRing,
-    ];
-    this.gtaoSavedVisibility = new Array(this.gtaoExcludedObjects.length).fill(true);
-
-    // Pre-allocate callout projection pool once (zero per-frame object allocations!)
-    this.projectedCalloutPool = this.car.getCalloutAnchors().map((a) => ({
-      id: a.id,
-      label: a.label,
-      detail: a.detail,
-      x: 0,
-      y: 0,
-      visible: false,
-    }));
+    // Initialize GTAO exclusion list with studio helpers (vehicle-specific objects appended on vehicle mount!)
+    this.rebuildGtaoExclusionList();
 
     // Post-processing pipeline (4x MSAA HalfFloat EffectComposer capped at DPR <= 1.5)
     const composerRT = new THREE.WebGLRenderTarget(
@@ -647,14 +775,163 @@ export class ShowroomEngine {
     this.outputPass = new OutputPass();
     this.composer.addPass(this.outputPass);
 
+    // Cinematic opening reveal sweep on initial mount (skipped for prefers-reduced-motion)
+    if (!this.reducedMotion) {
+      this.introActive = true;
+      this.introElapsed = 0;
+      this.orbitAzimuth = SHOWROOM_PRESETS.hero.azimuth - 0.62;
+      this.orbitPolar = 1.44;
+      this.orbitDistance = SHOWROOM_PRESETS.hero.distance + 2.25;
+      this.orbitTargetY = 0.42;
+      this.keyLight.intensity = 0.35;
+      this.rimLight.intensity = 0.35;
+    }
+
     this.syncShowroomCamera(1);
     this.bindEvents();
+
+    // Lazily load & mount initial vehicle module via Vite code-split chunk!
+    void this.setVehicle(initialVehicle, initialPaint, initialTrim);
 
     this.lastTime = performance.now();
     this.animate(this.lastTime);
   }
 
+  private applyVehicleProfiles(def: VehicleDefinition) {
+    this.vehicleDef = def;
+    const p = def.physics;
+    this.wheelLocalX = [...p.wheelLocalX] as [number, number, number, number];
+    this.wheelLocalZ = [...p.wheelLocalZ] as [number, number, number, number];
+    this.wheelRadii = [...p.wheelRadii] as [number, number, number, number];
+    this.wheelWidths = [...p.wheelWidths] as [number, number, number, number];
+    this.gearRatios = [...p.gearRatios];
+    this.finalDrive = p.finalDrive;
+    this.engineRpm = p.idleRpm;
+    this.awdFrontSplit = p.baseFrontSplit;
+    this.audio.setAudioProfile(def.audio);
+  }
+
+  private rebuildGtaoExclusionList() {
+    const carExcluded = this.car ? this.car.getGtaoExcludedObjects() : [];
+    this.gtaoExcludedObjects = [
+      ...carExcluded,
+      this.floorOverlayMesh,
+      this.studioRingGlow,
+      this.studioOuterRing,
+    ];
+    this.gtaoSavedVisibility = new Array(this.gtaoExcludedObjects.length).fill(true);
+  }
+
+  /**
+   * Asynchronously loads a vehicle module from `src/vehicles/registry.ts`, disposes the previous
+   * GPU vehicle cleanly, mounts the new `IVehicleModel`, and syncs physics & acoustic profiles.
+   */
+  public async setVehicle(
+    def: VehicleDefinition,
+    paint: PaintOption,
+    trim: TrimOption,
+    options?: { airOut?: boolean }
+  ): Promise<boolean> {
+    const entry = getVehicleEntry(def.id);
+    if (!entry.loadModel) return false;
+
+    const token = ++this.vehicleLoadToken;
+    const mod = await entry.loadModel();
+    if (this.isDisposed || token !== this.vehicleLoadToken) return false;
+
+    if (this.car) {
+      this.scene.remove(this.car.root);
+      this.car.dispose();
+      this.car = null;
+    }
+
+    this.applyVehicleProfiles(def);
+    this.currentTrim = trim;
+
+    const nextCar = mod.createVehicleModel(paint, trim);
+    if (options?.airOut) {
+      nextCar.setAirOut(true);
+    }
+    if (this.plateConfig) {
+      nextCar.setLicensePlateText?.(
+        this.plateConfig.region,
+        this.plateConfig.code,
+        this.plateConfig.style
+      );
+    }
+    this.car = nextCar;
+    this.scene.add(nextCar.root);
+
+    this.rebuildGtaoExclusionList();
+    this.projectedCalloutPool = nextCar.getCalloutAnchors().map((a) => ({
+      id: a.id,
+      label: a.label,
+      detail: a.detail,
+      x: 0,
+      y: 0,
+      visible: false,
+    }));
+
+    this.onVehicleReady?.(this.getCalloutMetadata());
+    return true;
+  }
+
+  public getVehicleDefinition(): VehicleDefinition {
+    return this.vehicleDef;
+  }
+
+  private ensureDriveWorld(): DriveWorld {
+    if (!this.driveWorld) {
+      this.driveWorld = new DriveWorld();
+      this.scene.add(this.driveWorld.group);
+    }
+    if (!this.weather) {
+      this.weather = new WeatherSystem();
+      this.scene.add(this.weather.group);
+    }
+    return this.driveWorld;
+  }
+
+  public getMinimapData(mapId: DriveMapId): MinimapData {
+    return this.ensureDriveWorld().getMinimapData(mapId);
+  }
+
+  private loadBestLapFromStorage(): number | null {
+    try {
+      const raw = window.localStorage.getItem('gtr_r35_wangan_best_lap_ms');
+      if (!raw) return null;
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) && parsed > 10000 ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private saveBestLapToStorage(ms: number) {
+    try {
+      window.localStorage.setItem('gtr_r35_wangan_best_lap_ms', String(Math.round(ms)));
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }
+
+  private formatLapClock(ms: number): string {
+    const totalSec = Math.max(0, ms / 1000);
+    const mins = Math.floor(totalSec / 60);
+    const secs = Math.floor(totalSec % 60);
+    const hundredths = Math.floor((totalSec - Math.floor(totalSec)) * 100);
+    return `${mins}:${String(secs).padStart(2, '0')}.${String(hundredths).padStart(2, '0')}`;
+  }
+
+  private getOrCreateDriveEnv(): THREE.Texture {
+    if (!this.driveEnv) {
+      this.driveEnv = createDriveEnvironment(this.renderer);
+    }
+    return this.driveEnv;
+  }
+
   public getCalloutMetadata(): Array<{ id: string; label: string; detail: string }> {
+    if (!this.car) return [];
     return this.car.getCalloutAnchors().map((a) => ({
       id: a.id,
       label: a.label,
@@ -697,7 +974,7 @@ export class ShowroomEngine {
       this.hemiLight.groundColor.setHex(0x95aec8);
       this.hemiLight.intensity = 0.85;
     } else {
-      this.scene.environment = this.driveEnv;
+      this.scene.environment = this.getOrCreateDriveEnv();
       (this.scene.background as THREE.Color).setHex(0x0b1020);
       fog.color.setHex(0x111728);
       fog.density = 0.0020;
@@ -916,7 +1193,7 @@ export class ShowroomEngine {
   public setViewMode(nextViewMode: VehicleViewMode) {
     if (this.viewMode === nextViewMode) return;
     this.viewMode = nextViewMode;
-    this.car.setViewMode(nextViewMode);
+    this.car?.setViewMode(nextViewMode);
 
     // Disable screen-space GTAO in Wireframe/X-Ray so translucent Fresnel & CAD contours stay crystal clean
     if (this.mode === 'showroom') {
@@ -927,7 +1204,7 @@ export class ShowroomEngine {
 
   public setExploded(exploded: boolean) {
     this.isExploded = exploded;
-    this.car.setExploded(exploded);
+    this.car?.setExploded(exploded);
 
     if (this.mode === 'showroom') {
       if (exploded) {
@@ -947,14 +1224,146 @@ export class ShowroomEngine {
   }
 
   public setHoodOpen(open: boolean) {
-    this.car.setHoodOpen(open);
+    this.car?.setHoodOpen(open);
     if (open && this.mode === 'showroom' && this.activePreset === 'rear') {
       this.setShowroomPreset('hero');
     }
   }
 
   public setDoorsOpen(open: boolean) {
-    this.car.setDoorsOpen(open);
+    this.car?.setDoorsOpen(open);
+  }
+
+  public setAirOut(enabled: boolean) {
+    if (this.mode !== 'showroom' || !this.car) return;
+    if (this.car.getAirOut() === enabled) return;
+    this.car.setAirOut(enabled);
+    this.audio.triggerAirSuspensionDump(enabled);
+  }
+
+  public flashHeadlights() {
+    this.car?.flashHeadlights();
+  }
+
+  public setPhotoMode(settings: Partial<PhotoModeSettings>) {
+    const wasActive = this.photoMode.active;
+    this.photoMode = { ...this.photoMode, ...settings };
+
+    if (this.photoMode.active && !wasActive) {
+      this.introActive = false;
+      this.currentHoverZone = null;
+      this.renderer.domElement.style.cursor = '';
+      this.onHoverZoneChange?.(null);
+      if (this.activePreset === 'interior') {
+        this.setShowroomPreset('hero');
+      }
+    }
+  }
+
+  /**
+   * Renders a fresh synchronous frame and exports a PNG data URL with an optional
+   * editorial LB★WORKS studio corner watermark.
+   */
+  public capturePhotoSnapshot(options: {
+    watermark: boolean;
+    paintName: string;
+    trimName: string;
+    powerHp: number;
+  }): string | null {
+    if (this.contextLost) return null;
+
+    if (this.graphicsQuality === 'performance') {
+      this.renderer.render(this.scene, this.camera);
+    } else {
+      this.composer.render(0.016);
+    }
+
+    const src = this.renderer.domElement;
+    const w = src.width;
+    const h = src.height;
+    if (w <= 0 || h <= 0) return null;
+
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = w;
+    outCanvas.height = h;
+    const ctx = outCanvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.drawImage(src, 0, 0, w, h);
+
+    if (options.watermark) {
+      const scale = Math.max(0.85, Math.min(1.8, w / 1600));
+      const padX = Math.round(38 * scale);
+      const padY = Math.round(32 * scale);
+
+      // Subtle bottom contrast gradient so editorial typography stays crisp on any studio floor
+      const grad = ctx.createLinearGradient(0, h - 130 * scale, 0, h);
+      grad.addColorStop(0, 'rgba(6, 8, 13, 0)');
+      grad.addColorStop(1, 'rgba(6, 8, 13, 0.58)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, h - 130 * scale, w, 130 * scale);
+
+      // Bottom-left brand emblem
+      ctx.fillStyle = '#d91c28';
+      ctx.fillRect(padX, h - padY - 19 * scale, 3.5 * scale, 22 * scale);
+
+      ctx.fillStyle = 'rgba(248, 250, 252, 0.94)';
+      ctx.font = `700 ${Math.round(18 * scale)}px "Outfit", sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      const id = this.vehicleDef.identity;
+      ctx.fillText(
+        `${id.brand} ${id.model}  ·  ${id.edition}`,
+        padX + 14 * scale,
+        h - padY - 2 * scale
+      );
+
+      // Bottom-right build spec caption
+      ctx.fillStyle = 'rgba(203, 213, 225, 0.85)';
+      ctx.font = `500 ${Math.round(13 * scale)}px "JetBrains Mono", monospace`;
+      ctx.textAlign = 'right';
+      ctx.fillText(
+        `${options.paintName.toUpperCase()}  /  ${options.trimName.toUpperCase()}  /  ${options.powerHp} HP`,
+        w - padX,
+        h - padY - 3 * scale
+      );
+    }
+
+    return outCanvas.toDataURL('image/png');
+  }
+
+  private getZoneHoverLabel(zone: CarInteractiveZone): string {
+    const id = this.vehicleDef.identity;
+    switch (zone) {
+      case 'hood':
+        return this.car?.getHoodOpen() ? `Close ${id.hoodLabel}` : `Open ${id.hoodLabel}`;
+      case 'doors':
+        return this.car?.getDoorsOpen() ? 'Close Doors' : 'Open Doors';
+      case 'engine':
+        return `Rev ${id.engineLabel}`;
+      case 'wheels':
+        return this.car?.getAirOut() ? 'Air Up Stance' : 'Air Out Bags';
+      case 'front':
+        return 'Flash High-Beams';
+    }
+  }
+
+  private raycastCarZone(clientX: number, clientY: number): CarInteractiveZone | null {
+    if (!this.car) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+
+    const hits = this.raycaster.intersectObject(this.car.root, true);
+    for (let i = 0; i < hits.length; i++) {
+      const hitObj = hits[i].object;
+      if (!hitObj.visible) continue;
+      const zone = this.car.getInteractiveZone(hitObj);
+      if (zone) return zone;
+    }
+    return null;
   }
 
   /**
@@ -1022,11 +1431,37 @@ export class ShowroomEngine {
     fog.color.lerp(this.targetFogColor, alpha);
     fog.density = THREE.MathUtils.lerp(fog.density, look.fogDensity, alpha);
 
+    const targetExposure = look.exposure + (this.photoMode.active ? this.photoMode.exposureOffset : 0);
     this.renderer.toneMappingExposure = THREE.MathUtils.lerp(
       this.renderer.toneMappingExposure,
-      look.exposure,
+      targetExposure,
       alpha
     );
+
+    const targetBloom = this.photoMode.active
+      ? this.photoMode.bloomStrength
+      : this.viewMode === 'showcase'
+        ? 0.38
+        : 0.48;
+    this.bloomPass.strength = THREE.MathUtils.lerp(this.bloomPass.strength, targetBloom, alpha);
+
+    // Smoothly orbit studio key/rim/fill lighting rig + IBL environment rotation in Photo Mode!
+    const targetLightRad = this.photoMode.active
+      ? THREE.MathUtils.degToRad(this.photoMode.lightAngleDeg)
+      : 0;
+    if (Math.abs(this.currentLightAngleRad - targetLightRad) > 0.0005) {
+      this.currentLightAngleRad = THREE.MathUtils.lerp(
+        this.currentLightAngleRad,
+        targetLightRad,
+        Math.min(1, dt * 8)
+      );
+      const c = Math.cos(this.currentLightAngleRad);
+      const s = Math.sin(this.currentLightAngleRad);
+      this.keyLight.position.set(5.5 * c + 6.5 * s, 9.5, -5.5 * s + 6.5 * c);
+      this.rimLight.position.set(-7.5 * c - 6.2 * s, 4.4, 7.5 * s - 6.2 * c);
+      this.fillLight.position.set(-6.0 * c + 7.0 * s, 3.2, 6.0 * s + 7.0 * c);
+      this.scene.environmentRotation.y = this.currentLightAngleRad;
+    }
 
     this.keyLight.color.lerp(this.targetKeyColor, alpha);
     this.keyLight.intensity = THREE.MathUtils.lerp(
@@ -1108,12 +1543,35 @@ export class ShowroomEngine {
   }
 
   public setPaint(paint: PaintOption) {
-    this.car.applyPaint(paint, false);
+    this.car?.applyPaint(paint, false);
   }
 
   public setTrim(trim: TrimOption) {
     this.currentTrim = trim;
-    this.car.applyTrim(trim);
+    this.car?.applyTrim(trim);
+  }
+
+  public setLicensePlate(
+    region: string,
+    code: string,
+    style: LicensePlateStyle = 'jdm-white'
+  ) {
+    this.plateConfig = { region, code, style };
+    this.car?.setLicensePlateText?.(region, code, style);
+  }
+
+  public getEngineStats(): EngineTechStats {
+    const info = this.renderer.info;
+    return {
+      fps: this.currentFps,
+      drawCalls: info.render.calls,
+      triangles: info.render.triangles,
+      geometries: info.memory.geometries,
+      textures: info.memory.textures,
+      dpr: Number(this.getEffectiveDpr().toFixed(2)),
+      physicsHz: 120,
+      graphicsQuality: this.graphicsQuality,
+    };
   }
 
   public setAutoRotate(enabled: boolean) {
@@ -1121,6 +1579,7 @@ export class ShowroomEngine {
   }
 
   public setShowroomPreset(presetKey: ShowroomPresetKey) {
+    this.introActive = false;
     this.activePreset = presetKey;
     this.userIdleTimer = 0;
 
@@ -1151,20 +1610,30 @@ export class ShowroomEngine {
 
     if (nextMode === 'drive') {
       // Cleanly exit any showroom inspection modes before launching onto the expressway
+      this.introActive = false;
+      this.photoMode.active = false;
+      this.currentLightAngleRad = 0;
+      this.scene.environmentRotation.y = 0;
+      this.currentHoverZone = null;
+      this.renderer.domElement.style.cursor = '';
+      this.onHoverZoneChange?.(null);
       this.revActive = false;
       this.onRevStateChange?.(false);
       this.viewMode = 'showcase';
       this.isExploded = false;
       this.activePreset = 'hero';
-      this.car.setViewMode('showcase');
-      this.car.setExploded(false);
-      this.car.setHoodOpen(false);
-      this.car.setDoorsOpen(false);
+      this.car?.setViewMode('showcase');
+      this.car?.setExploded(false);
+      this.car?.setHoodOpen(false);
+      this.car?.setDoorsOpen(false);
+      this.car?.setAirOut(false);
       this.onCalloutsFrame?.(this.projectedCalloutPool, 0, this.container.clientWidth, this.container.clientHeight);
 
+      const driveWorld = this.ensureDriveWorld();
       this.studioGroup.visible = false;
-      this.driveWorld.group.visible = true;
-      this.driveWorld.setMap(this.driveMap);
+      driveWorld.group.visible = true;
+      driveWorld.setMap(this.driveMap);
+      this.weather?.setMode(this.driveMap === 'hakone' ? 'snow' : 'rain');
       this.syncPostProcessingState();
       this.applyDriveEnvironmentLook(this.driveMap);
 
@@ -1176,19 +1645,22 @@ export class ShowroomEngine {
       this.keyLight.shadow.camera.bottom = -9;
       this.keyLight.shadow.camera.updateProjectionMatrix();
 
-      const start = this.driveWorld.getStartPose();
+      const start = driveWorld.getStartPose();
       this.resetDrivePhysicsState(start.position, start.yaw);
+      this.bestLapMs = this.loadBestLapFromStorage();
       this.topSpeedReached = 0;
       this.totalDistanceM = 0;
+      this.totalDriftScore = 0;
+      this.bestSprintSec = null;
       this.driveCameraMode = 'chase';
 
-      this.car.root.position.set(this.carPos.x, this.avgGroundY, this.carPos.z);
-      this.car.root.rotation.set(0, this.carYaw, 0);
+      this.car?.root.position.set(this.carPos.x, this.avgGroundY, this.carPos.z);
+      this.car?.root.rotation.set(0, this.carYaw, 0);
       this.keyLight.position.set(this.carPos.x + 12, this.avgGroundY + 18, this.carPos.z + 10);
       this.keyLight.target.position.set(this.carPos.x, this.avgGroundY, this.carPos.z);
       this.keyLight.target.updateMatrixWorld();
 
-      this.car.setDriveModeLights(true, true);
+      this.car?.setDriveModeLights(true, true);
       this.snapChaseCameraBehindCar();
 
       this.camera.fov = 56;
@@ -1201,19 +1673,22 @@ export class ShowroomEngine {
       this.clearInputs();
 
       this.studioGroup.visible = true;
-      this.driveWorld.group.visible = false;
+      if (this.driveWorld) {
+        this.driveWorld.group.visible = false;
+      }
+      this.weather?.setMode('off');
       this.scene.environment = this.getOrCreateStudioEnv(this.studioEnvId);
 
       this.syncPostProcessingState();
       this.bloomPass.strength = 0.38;
 
-      this.car.root.position.set(0, 0, 0);
-      this.car.root.rotation.set(0, 0, 0);
-      this.car.setDriveModeLights(false, true);
-      this.car.setBrakeIntensity(0);
-      this.car.resetBrakeHeat();
-      this.car.setExhaustFlame(0, 0);
-      this.car.updateVisuals(1, {
+      this.car?.root.position.set(0, 0, 0);
+      this.car?.root.rotation.set(0, 0, 0);
+      this.car?.setDriveModeLights(false, true);
+      this.car?.setBrakeIntensity(0);
+      this.car?.resetBrakeHeat();
+      this.car?.setExhaustFlame(0, 0);
+      this.car?.updateVisuals(1, {
         steerAngle: 0,
         linearSpeed: 0,
         pitch: 0,
@@ -1278,22 +1753,63 @@ export class ShowroomEngine {
     return this.handlingMode;
   }
 
+  public setTransmissionMode(mode: TransmissionMode) {
+    this.transmissionMode = mode;
+  }
+
+  public getTransmissionMode(): TransmissionMode {
+    return this.transmissionMode;
+  }
+
+  public shiftGear(direction: 'up' | 'down') {
+    if (this.mode !== 'drive' || this.launchArmed) return;
+    const maxForwardGear = this.gearRatios.length - 1;
+    const absSpeedKmh = Math.hypot(this.carVel.x, this.carVel.z) * 3.6;
+
+    if (direction === 'up') {
+      if (this.currentGear < maxForwardGear) {
+        this.currentGear++;
+        this.dctShiftTimer = 0.065;
+        if (this.currentGear > 1) {
+          this.flameBurstTimer = Math.max(this.flameBurstTimer, 0.22);
+          this.audio.triggerDctShift('up', this.engineRpm, this.boostPsi);
+        }
+      }
+    } else {
+      if (this.currentGear > 1) {
+        this.currentGear--;
+        this.dctShiftTimer = 0.06;
+        if (absSpeedKmh > 30) {
+          this.flameBurstTimer = Math.max(this.flameBurstTimer, 0.18);
+          this.audio.triggerDctShift('down', this.engineRpm, this.boostPsi);
+        }
+      } else if (this.currentGear === 1 && absSpeedKmh < 6) {
+        this.currentGear = 0;
+        this.dctShiftTimer = 0.08;
+      }
+    }
+  }
+
   public setDriveMap(mapId: DriveMapId) {
     if (this.driveMap === mapId) return;
     this.driveMap = mapId;
-    this.driveWorld.setMap(mapId);
 
     if (this.mode === 'drive') {
+      const driveWorld = this.ensureDriveWorld();
+      driveWorld.setMap(mapId);
+      this.weather?.setMode(mapId === 'hakone' ? 'snow' : 'rain');
       this.applyDriveEnvironmentLook(mapId);
-      const start = this.driveWorld.getStartPose();
+      const start = driveWorld.getStartPose();
       this.resetDrivePhysicsState(start.position, start.yaw);
-      this.car.resetBrakeHeat();
-      this.car.root.position.set(this.carPos.x, this.avgGroundY, this.carPos.z);
-      this.car.root.rotation.set(0, this.carYaw, 0);
+      this.car?.resetBrakeHeat();
+      this.car?.root.position.set(this.carPos.x, this.avgGroundY, this.carPos.z);
+      this.car?.root.rotation.set(0, this.carYaw, 0);
       this.keyLight.position.set(this.carPos.x + 12, this.avgGroundY + 18, this.carPos.z + 10);
       this.keyLight.target.position.set(this.carPos.x, this.avgGroundY, this.carPos.z);
       this.keyLight.target.updateMatrixWorld();
       this.snapChaseCameraBehindCar();
+    } else if (this.driveWorld) {
+      this.driveWorld.setMap(mapId);
     }
   }
 
@@ -1306,12 +1822,14 @@ export class ShowroomEngine {
   }
 
   public toggleHeadlights(): boolean {
+    if (!this.car) return true;
     const next = !this.car.getHeadlightsOn();
     this.car.setDriveModeLights(this.mode === 'drive', next);
     return next;
   }
 
   private resetDrivePhysicsState(position: THREE.Vector3, yaw: number) {
+    const driveWorld = this.ensureDriveWorld();
     this.carPos.copy(position);
     this.carYaw = yaw;
     this.carVel.set(0, 0, 0);
@@ -1326,7 +1844,7 @@ export class ShowroomEngine {
     for (let i = 0; i < 4; i++) {
       const wx = position.x + cosY * this.wheelLocalX[i] + sinY * this.wheelLocalZ[i];
       const wz = position.z - sinY * this.wheelLocalX[i] + cosY * this.wheelLocalZ[i];
-      this.driveWorld.sampleSurface(wx, wz, this.surfaceSample);
+      driveWorld.sampleSurface(wx, wz, this.surfaceSample);
       this.wheelGroundY[i] = this.surfaceSample.height;
       this.wheelSurfaceTypes[i] = this.surfaceSample.surfaceType;
       this.wheelOnKerb[i] = this.surfaceSample.onKerb;
@@ -1381,14 +1899,38 @@ export class ShowroomEngine {
     this.currentSlipIntensity = 0;
     this.currentIsBraking = false;
     this.currentIsBoosting = false;
-    this.driveWorld.clearEffects();
+
+    this.launchArmed = false;
+    this.launchSurgeTimer = 0;
+    this.launchPopCooldown = 0;
+    this.sprintActive = false;
+    this.sprintTimerSec = 0;
+    this.lastSprintResultSec = null;
+    this.sprintDisplayTimer = 0;
+
+    this.lapNumber = 1;
+    this.currentLapMs = 0;
+    this.prevTrackT = 0;
+    this.maxTrackTReached = 0;
+    this.lastSectorLabel = null;
+    this.sectorLabelTimer = 0;
+
+    this.activeDriftScore = 0;
+    this.driftDuration = 0;
+    this.driftMultiplier = 1;
+    this.driftGraceTimer = 0;
+    this.driftLostTimer = 0;
+    this.wallHitDuringStep = false;
+
+    driveWorld.clearEffects();
   }
 
   public resetCarPosition() {
     if (this.mode !== 'drive') return;
-    const start = this.driveWorld.getStartPose();
+    const driveWorld = this.ensureDriveWorld();
+    const start = driveWorld.getStartPose();
     this.resetDrivePhysicsState(start.position, start.yaw);
-    this.car.resetBrakeHeat();
+    this.car?.resetBrakeHeat();
     this.snapChaseCameraBehindCar();
   }
 
@@ -1414,19 +1956,91 @@ export class ShowroomEngine {
 
     const onPointerDown = (e: PointerEvent) => {
       if (this.mode !== 'showroom') return;
-      this.isPointerDown = true;
-      this.pointerLastX = e.clientX;
-      this.pointerLastY = e.clientY;
+      this.introActive = false;
+      this.onUserInteraction?.();
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.activePointers.size === 1) {
+        this.isPointerDown = true;
+        this.pointerLastX = e.clientX;
+        this.pointerLastY = e.clientY;
+        this.pointerDownX = e.clientX;
+        this.pointerDownY = e.clientY;
+        this.pointerMovedDist = 0;
+        if (this.currentHoverZone) {
+          this.currentHoverZone = null;
+          this.onHoverZoneChange?.(null);
+        }
+      } else if (this.activePointers.size === 2) {
+        this.isPointerDown = false;
+        this.pointerMovedDist = 999;
+        const pts = Array.from(this.activePointers.values());
+        this.pinchStartDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        this.pinchStartTargetDist = this.targetDistance;
+      }
       this.userIdleTimer = 0;
       dom.setPointerCapture(e.pointerId);
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (!this.isPointerDown || this.mode !== 'showroom') return;
+      if (this.mode !== 'showroom') return;
+      if (this.activePointers.has(e.pointerId)) {
+        this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+
+      if (this.activePointers.size === 2 && this.activePreset !== 'interior') {
+        const pts = Array.from(this.activePointers.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        if (this.pinchStartDist > 8 && dist > 8) {
+          const ratio = this.pinchStartDist / dist;
+          this.targetDistance = THREE.MathUtils.clamp(
+            this.pinchStartTargetDist * ratio,
+            4.4,
+            11.2
+          );
+        }
+        this.userIdleTimer = 0;
+        return;
+      }
+
+      if (!this.isPointerDown) {
+        // Throttled 3D raycast hover detection for direct click-on-car showroom interactivity
+        if (
+          e.pointerType === 'mouse' &&
+          !this.photoMode.active &&
+          this.activePreset !== 'interior' &&
+          this.activePointers.size === 0
+        ) {
+          const nowMs = performance.now();
+          if (nowMs - this.lastHoverRaycastMs >= 45) {
+            this.lastHoverRaycastMs = nowMs;
+            const zone = this.raycastCarZone(e.clientX, e.clientY);
+            if (zone) {
+              this.currentHoverZone = zone;
+              dom.style.cursor = 'pointer';
+              this.onHoverZoneChange?.({
+                zone,
+                label: this.getZoneHoverLabel(zone),
+                x: e.clientX,
+                y: e.clientY,
+              });
+            } else if (this.currentHoverZone !== null) {
+              this.currentHoverZone = null;
+              dom.style.cursor = '';
+              this.onHoverZoneChange?.(null);
+            }
+          }
+        }
+        return;
+      }
+
       const dx = e.clientX - this.pointerLastX;
       const dy = e.clientY - this.pointerLastY;
       this.pointerLastX = e.clientX;
       this.pointerLastY = e.clientY;
+      this.pointerMovedDist = Math.max(
+        this.pointerMovedDist,
+        Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY)
+      );
 
       if (this.activePreset === 'interior') {
         this.targetInteriorYaw = THREE.MathUtils.clamp(
@@ -1447,16 +2061,49 @@ export class ShowroomEngine {
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (!this.isPointerDown) return;
-      this.isPointerDown = false;
+      const wasTap =
+        this.mode === 'showroom' &&
+        !this.photoMode.active &&
+        this.activePreset !== 'interior' &&
+        this.activePointers.size === 1 &&
+        this.pointerMovedDist < 6;
+
+      this.activePointers.delete(e.pointerId);
+      if (this.activePointers.size === 1) {
+        const remaining = Array.from(this.activePointers.values())[0];
+        this.isPointerDown = true;
+        this.pointerLastX = remaining.x;
+        this.pointerLastY = remaining.y;
+      } else {
+        this.isPointerDown = false;
+      }
       if (dom.hasPointerCapture(e.pointerId)) {
         dom.releasePointerCapture(e.pointerId);
+      }
+
+      if (wasTap && e.type === 'pointerup') {
+        const zone = this.raycastCarZone(e.clientX, e.clientY);
+        if (zone) {
+          if (zone === 'front') {
+            this.car?.flashHeadlights();
+          }
+          this.onCarPartClick?.(zone);
+        }
+      }
+    };
+
+    const onPointerLeave = () => {
+      if (this.currentHoverZone !== null) {
+        this.currentHoverZone = null;
+        dom.style.cursor = '';
+        this.onHoverZoneChange?.(null);
       }
     };
 
     const onWheel = (e: WheelEvent) => {
       if (this.mode !== 'showroom' || this.activePreset === 'interior') return;
       e.preventDefault();
+      this.introActive = false;
       this.targetDistance = THREE.MathUtils.clamp(
         this.targetDistance + e.deltaY * 0.0032,
         4.4,
@@ -1482,6 +2129,17 @@ export class ShowroomEngine {
       if (code === 'KeyM' && !e.repeat) {
         this.handlingMode = this.handlingMode === 'track' ? 'drift' : 'track';
       }
+      if (code === 'KeyT' && !e.repeat) {
+        this.transmissionMode = this.transmissionMode === 'auto' ? 'manual' : 'auto';
+      }
+      if (code === 'KeyE' && !e.repeat) {
+        this.transmissionMode = 'manual';
+        this.shiftGear('up');
+      }
+      if (code === 'KeyQ' && !e.repeat) {
+        this.transmissionMode = 'manual';
+        this.shiftGear('down');
+      }
       if (code === 'Escape' && !e.repeat) {
         this.onExitDriveRequest?.();
       }
@@ -1499,27 +2157,59 @@ export class ShowroomEngine {
 
     const onResize = () => this.resize();
     const onBlur = () => this.clearInputs();
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        this.clearInputs();
+        this.audio.setBackgroundSuspended(true);
+      } else {
+        this.lastTime = performance.now();
+        this.audio.setBackgroundSuspended(false);
+      }
+    };
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      this.contextLost = true;
+      this.clearInputs();
+      this.audio.setBackgroundSuspended(true);
+      cancelAnimationFrame(this.animFrameId);
+      this.onContextLostChange?.(true);
+    };
+    const onContextRestored = () => {
+      this.contextLost = false;
+      this.onContextLostChange?.(false);
+      this.audio.setBackgroundSuspended(document.hidden);
+      this.lastTime = performance.now();
+      this.animate(this.lastTime);
+    };
 
     dom.addEventListener('pointerdown', onPointerDown);
     dom.addEventListener('pointermove', onPointerMove);
     dom.addEventListener('pointerup', onPointerUp);
     dom.addEventListener('pointercancel', onPointerUp);
+    dom.addEventListener('pointerleave', onPointerLeave);
     dom.addEventListener('wheel', onWheel, { passive: false });
+    dom.addEventListener('webglcontextlost', onContextLost, false);
+    dom.addEventListener('webglcontextrestored', onContextRestored, false);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('resize', onResize);
     window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     this.cleanupListeners = () => {
       dom.removeEventListener('pointerdown', onPointerDown);
       dom.removeEventListener('pointermove', onPointerMove);
       dom.removeEventListener('pointerup', onPointerUp);
       dom.removeEventListener('pointercancel', onPointerUp);
+      dom.removeEventListener('pointerleave', onPointerLeave);
       dom.removeEventListener('wheel', onWheel);
+      dom.removeEventListener('webglcontextlost', onContextLost);
+      dom.removeEventListener('webglcontextrestored', onContextRestored);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }
 
@@ -1527,7 +2217,7 @@ export class ShowroomEngine {
 
   private syncShowroomCamera(lerpAlpha: number) {
     if (this.activePreset === 'interior') {
-      // Smooth glide right into the RHD GT-R driver cockpit seat!
+      // Smooth glide right into the active vehicle's RHD or LHD driver cockpit seat!
       this.interiorYaw = THREE.MathUtils.lerp(this.interiorYaw, this.targetInteriorYaw, lerpAlpha);
       this.interiorPitch = THREE.MathUtils.lerp(
         this.interiorPitch,
@@ -1535,13 +2225,14 @@ export class ShowroomEngine {
         lerpAlpha
       );
 
-      this.scratchCamPos.set(-0.33, 1.01, -0.22);
+      const [ix, iy, iz] = this.vehicleDef.physics.interiorCamLocal;
+      this.scratchCamPos.set(ix, iy, iz);
       const lookDist = 1.25;
       const cosP = Math.cos(this.interiorPitch);
       this.scratchCamLook.set(
-        -0.33 + Math.sin(this.interiorYaw) * cosP * lookDist,
-        1.01 + Math.sin(this.interiorPitch) * lookDist,
-        -0.22 + Math.cos(this.interiorYaw) * cosP * lookDist
+        ix + Math.sin(this.interiorYaw) * cosP * lookDist,
+        iy + Math.sin(this.interiorPitch) * lookDist,
+        iz + Math.cos(this.interiorYaw) * cosP * lookDist
       );
 
       this.camera.position.lerp(this.scratchCamPos, lerpAlpha);
@@ -1577,14 +2268,21 @@ export class ShowroomEngine {
     this.currentCamLook.lerp(this.scratchCamLook, lerpAlpha);
     this.camera.lookAt(this.currentCamLook);
 
-    if (Math.abs(this.camera.fov - 36) > 0.05) {
-      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 36, lerpAlpha);
+    const targetShowroomFov = this.photoMode.active
+      ? THREE.MathUtils.clamp(
+          2 * Math.atan(24 / (2 * Math.max(18, this.photoMode.focalLengthMm))) * (180 / Math.PI),
+          16,
+          62
+        )
+      : 36;
+    if (Math.abs(this.camera.fov - targetShowroomFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetShowroomFov, lerpAlpha);
       this.camera.updateProjectionMatrix();
     }
   }
 
   private updateExplodedCalloutProjections() {
-    if (!this.onCalloutsFrame) return;
+    if (!this.onCalloutsFrame || !this.car) return;
     const progress = this.car.getExplodeProgress();
     const vw = this.container.clientWidth;
     const vh = this.container.clientHeight;
@@ -1616,30 +2314,37 @@ export class ShowroomEngine {
 
     this.revTimer += dt;
     const t = this.revTimer;
-    let rpm = 1050;
+    const idleRpm = this.vehicleDef.physics.idleRpm;
+    const peakRpm = Math.max(idleRpm + 2500, this.vehicleDef.physics.redlineRpm - 100);
+    const midDropRpm = idleRpm + (peakRpm - idleRpm) * 0.30;
+    const peakBoost = this.vehicleDef.audio.hasTurbo
+      ? this.vehicleDef.audio.maxBoostPsi * 0.92
+      : 0;
+
+    let rpm = idleRpm;
     let throttle = 0;
     let boost = 0;
     let flame = 0;
     let torqueRoll = 0;
 
     if (t < 0.68) {
-      // Aggressive twin-turbo climb to 7,680 RPM! (Opens >4,000 RPM induction roar & twin-turbo spool)
+      // Aggressive engine climb toward vehicle-specific redline
       const p = t / 0.68;
       const eased = 1 - Math.pow(1 - p, 2.2);
-      rpm = 1050 + eased * 6630;
+      rpm = idleRpm + eased * (peakRpm - idleRpm);
       throttle = 1;
-      boost = eased * 22.8;
+      boost = eased * peakBoost;
       torqueRoll = Math.sin(p * Math.PI) * 0.018 + Math.sin(t * 52) * 0.003;
     } else if (t < 1.28) {
-      // Lift-off compressor surge flutter ("stututu") + gentle titanium exhaust decel crackle cascade!
+      // Lift-off compressor surge flutter (if turbo) + exhaust decel crackle cascade!
       if (!this.revBovTriggered) {
         this.revBovTriggered = true;
-        this.audio.triggerShowroomRevDecel(22.8);
+        this.audio.triggerShowroomRevDecel(peakBoost);
       }
       const p = (t - 0.68) / 0.60;
-      rpm = 7680 - p * 4650;
+      rpm = peakRpm - p * (peakRpm - midDropRpm);
       throttle = 0.04;
-      boost = Math.max(0, 22.8 * (1 - p * 2.4));
+      boost = Math.max(0, peakBoost * (1 - p * 2.4));
       // Flicker exhaust flames in sync with the 4-pop decel crackle cascade
       const cracklePulse = Math.max(0, Math.sin((t - 0.68) * 32.0));
       flame = Math.max(0, (1 - p * 1.35) * (0.45 + cracklePulse * 0.55));
@@ -1647,13 +2352,13 @@ export class ShowroomEngine {
     } else if (t < 2.35) {
       // Smooth idle settle
       const p = (t - 1.28) / 1.07;
-      rpm = 3030 - p * 1980;
+      rpm = midDropRpm - p * (midDropRpm - idleRpm);
       throttle = 0;
       boost = 0;
       flame = 0;
     } else {
       this.revActive = false;
-      this.car.setExhaustFlame(0, this.elapsedTime);
+      this.car?.setExhaustFlame(0, this.elapsedTime);
       this.audio.stop();
       this.onRevStateChange?.(false);
       return 0;
@@ -1670,12 +2375,17 @@ export class ShowroomEngine {
     this.audioFrame.dt = dt;
     this.audio.update(this.audioFrame);
 
-    this.car.setExhaustFlame(flame, this.elapsedTime);
+    this.car?.setExhaustFlame(flame, this.elapsedTime);
     return torqueRoll;
   }
 
   private updateShowroom(dt: number) {
-    if (!this.isPointerDown && this.activePreset !== 'interior') {
+    if (this.introActive) {
+      this.introElapsed += dt;
+      if (this.introElapsed >= 1.55) {
+        this.introActive = false;
+      }
+    } else if (!this.isPointerDown && !this.photoMode.active && this.activePreset !== 'interior') {
       this.userIdleTimer += dt;
       if (this.autoRotate && this.userIdleTimer > 1.2) {
         this.targetAzimuth += dt * 0.14;
@@ -1684,9 +2394,9 @@ export class ShowroomEngine {
 
     const revRoll = this.updateShowroomRev(dt);
 
-    this.lerpStudioLook(dt);
-    this.syncShowroomCamera(Math.min(1, dt * 6.5));
-    this.car.updateVisuals(dt, {
+    this.lerpStudioLook(this.introActive ? dt * 0.45 : dt);
+    this.syncShowroomCamera(Math.min(1, dt * (this.introActive ? 2.6 : 6.5)));
+    this.car?.updateVisuals(dt, {
       steerAngle: this.isExploded ? 0 : 0.12,
       linearSpeed: 0,
       pitch: 0,
@@ -1706,19 +2416,19 @@ export class ShowroomEngine {
   }
 
   /**
-   * Hand-built VR38DETT 3.8L Twin-Turbo V6 torque curve by RPM (Nm).
+   * Profile-driven engine torque curve by RPM (Nm), adapting to active VehicleDefinition!
    */
-  private sampleVr38TorqueNm(rpm: number, peakTorqueNm: number, boostMul: number): number {
-    if (rpm < 900) return peakTorqueNm * 0.35;
+  private sampleEngineTorqueNm(rpm: number, peakTorqueNm: number, boostMul: number): number {
+    const p = this.vehicleDef.physics;
+    if (rpm < p.idleRpm) return peakTorqueNm * 0.35;
     let curve = 1.0;
-    if (rpm < 2800) {
-      const t = (rpm - 900) / 1900;
+    if (rpm < p.torquePlateauStartRpm) {
+      const t = (rpm - p.idleRpm) / Math.max(500, p.torquePlateauStartRpm - p.idleRpm);
       curve = 0.46 + 0.54 * (t * t * (3 - 2 * t));
-    } else if (rpm <= 6300) {
-      // Iconic flat twin-turbo mid-range plateau
+    } else if (rpm <= p.torquePlateauEndRpm) {
       curve = 1.0;
-    } else if (rpm < 7780) {
-      const t = (rpm - 6300) / 1480;
+    } else if (rpm < p.redlineRpm) {
+      const t = (rpm - p.torquePlateauEndRpm) / Math.max(400, p.redlineRpm - p.torquePlateauEndRpm);
       curve = 1.0 - t * 0.16;
     } else {
       curve = 0.0;
@@ -1726,16 +2436,12 @@ export class ShowroomEngine {
     return peakTorqueNm * curve * boostMul;
   }
 
-  /**
-   * Single fixed 120Hz (dt = 1/120s) 4-wheel vehicle dynamics integration sub-step:
-   * - Independent 4-corner heightfield spring-damper + anti-roll bar suspension
-   * - Real dynamic weight transfer (squat, nose-dive, body roll, trail-braking front bite)
-   * - Pacejka combined-slip tire model with dynamic per-wheel normal load Fz
-   * - Nissan ATTESA E-TS dynamic AWD torque split (10/90 -> up to 50/50 on rear slip)
-   * - 6-speed GR6 DCT gear ratios, clutch torque coupling, and 7,800 RPM rev-limiter bounce
-   */
   private stepVehiclePhysics(dt: number) {
-    const M = 1740;
+    const driveWorld = this.driveWorld;
+    if (!driveWorld) return;
+    const vPhys = this.vehicleDef.physics;
+    const vAudio = this.vehicleDef.audio;
+    const M = vPhys.massKg;
     const G = 9.81;
     const I_PITCH = 2650;
     const I_ROLL = 680;
@@ -1800,7 +2506,7 @@ export class ShowroomEngine {
       const wx = this.carPos.x + leftX * lx + fwdX * lz;
       const wz = this.carPos.z + leftZ * lx + fwdZ * lz;
 
-      this.driveWorld.sampleSurface(wx, wz, this.surfaceSample);
+      driveWorld.sampleSurface(wx, wz, this.surfaceSample);
       wheelGripMul[i] = this.surfaceSample.gripMultiplier;
       this.wheelGroundY[i] = this.surfaceSample.height;
       this.wheelSurfaceTypes[i] = this.surfaceSample.surfaceType;
@@ -1941,16 +2647,41 @@ export class ShowroomEngine {
       0.32
     );
 
-    // 3. 6-SPEED GR6 DCT, THROTTLE, BRAKE, REV-LIMITER BOUNCE & ATTESA E-TS AWD SPLIT
+    // 3. 6-SPEED GR6 DCT, R-MODE LAUNCH CONTROL, THROTTLE, BRAKE, REV-LIMITER & ATTESA E-TS AWD SPLIT
     const throttleIn = this.input.forward ? 1 : 0;
     const brakeIn = this.input.backward ? 1 : 0;
     const handbrake = this.input.drift;
-    const isReversing = this.currentGear === 0;
 
+    // R-Mode GT-R Launch Control: hold Brake + Gas while stopped to pre-spool twin-turbos at 4,500 RPM!
+    this.launchPopCooldown = Math.max(0, this.launchPopCooldown - dt);
+    this.launchSurgeTimer = Math.max(0, this.launchSurgeTimer - dt);
+
+    if (throttleIn > 0.5 && brakeIn > 0.5 && speedKmh < 3.5) {
+      this.currentGear = 1;
+      this.launchArmed = true;
+    } else if (this.launchArmed) {
+      if (throttleIn > 0.5 && brakeIn < 0.5) {
+        this.launchArmed = false;
+        this.launchSurgeTimer = 1.25;
+        this.sprintActive = true;
+        this.sprintTimerSec = 0;
+        this.lastSprintResultSec = null;
+        this.sprintDisplayTimer = 0;
+        this.flameBurstTimer = Math.max(this.flameBurstTimer, 0.28);
+        this.audio.triggerExhaustPop(0.85, 2, 0.065);
+      } else if (throttleIn < 0.5) {
+        this.launchArmed = false;
+      }
+    }
+
+    const isReversing = this.currentGear === 0;
     let throttle = 0;
     let serviceBrake = 0;
 
-    if (!isReversing) {
+    if (this.launchArmed) {
+      throttle = 0;
+      serviceBrake = 1;
+    } else if (!isReversing) {
       throttle = throttleIn;
       if (brakeIn > 0) {
         if (vLongCar > 1.2) {
@@ -1974,26 +2705,57 @@ export class ShowroomEngine {
       }
     }
 
+    // Live 0–100 km/h sprint timer (triggers automatically from any standing start or R-Mode Launch!)
+    if (!this.launchArmed && !isReversing && !this.sprintActive && speedKmh < 2.2 && throttle > 0.5) {
+      this.sprintActive = true;
+      this.sprintTimerSec = 0;
+    }
+    if (this.sprintActive) {
+      this.sprintTimerSec += dt;
+      if (speedKmh >= 100) {
+        const result = Number(this.sprintTimerSec.toFixed(2));
+        this.lastSprintResultSec = result;
+        if (this.bestSprintSec === null || result < this.bestSprintSec) {
+          this.bestSprintSec = result;
+        }
+        this.sprintDisplayTimer = 5.5;
+        this.sprintActive = false;
+      } else if (this.sprintTimerSec > 14 || isReversing || (speedKmh < 0.8 && throttle < 0.1)) {
+        this.sprintActive = false;
+      }
+    }
+
     const isBoosting = this.input.boost && throttle > 0.5 && !isReversing && vLongCar > 3.5;
     this.currentIsBoosting = isBoosting;
     this.currentIsBraking = serviceBrake > 0 || (handbrake && absSpeed > 4);
 
-    // 6-Speed Dual-Clutch Auto-Shift Logic (with ignition-cut DCT "brap" + synced flames!)
+    // Multi-speed DCT/ISR Auto or Manual Paddle-Shift Logic
+    const maxForwardGear = this.gearRatios.length - 1;
     if (this.dctShiftTimer > 0) {
       this.dctShiftTimer = Math.max(0, this.dctShiftTimer - dt);
-    } else if (!isReversing) {
-      if (this.currentGear < 6 && this.engineRpm > 7250 && throttle > 0.25 && speedKmh > 40) {
-        this.currentGear++;
-        this.dctShiftTimer = 0.065;
-        this.flameBurstTimer = Math.max(this.flameBurstTimer, 0.22);
-        this.audio.triggerDctShift('up', this.engineRpm, this.boostPsi);
-      } else if (this.currentGear > 1 && this.engineRpm < 3100) {
-        this.currentGear--;
-        this.dctShiftTimer = 0.06;
-        if (speedKmh > 45) {
-          this.flameBurstTimer = Math.max(this.flameBurstTimer, 0.18);
-          this.audio.triggerDctShift('down', this.engineRpm, this.boostPsi);
+    } else if (!isReversing && !this.launchArmed) {
+      if (this.transmissionMode === 'auto') {
+        if (
+          this.currentGear < maxForwardGear &&
+          this.engineRpm > vPhys.shiftUpRpm &&
+          throttle > 0.25 &&
+          speedKmh > 40
+        ) {
+          this.currentGear++;
+          this.dctShiftTimer = 0.065;
+          this.flameBurstTimer = Math.max(this.flameBurstTimer, 0.22);
+          this.audio.triggerDctShift('up', this.engineRpm, this.boostPsi);
+        } else if (this.currentGear > 1 && this.engineRpm < vPhys.shiftDownRpm) {
+          this.currentGear--;
+          this.dctShiftTimer = 0.06;
+          if (speedKmh > 45) {
+            this.flameBurstTimer = Math.max(this.flameBurstTimer, 0.18);
+            this.audio.triggerDctShift('down', this.engineRpm, this.boostPsi);
+          }
         }
+      } else if (this.currentGear > 1 && speedKmh < 3.5) {
+        // Anti-stall drop to 1st gear when coming to a complete stop in Manual mode
+        this.currentGear = 1;
       }
     }
 
@@ -2006,24 +2768,39 @@ export class ShowroomEngine {
       rearAvgOmega * (1 - this.awdFrontSplit) + frontAvgOmega * this.awdFrontSplit;
     const targetWheelRpm = Math.abs(coupledOmega) * absGearMul * (60 / (Math.PI * 2));
 
-    // Launch clutch engagement allows crisp 3,400 RPM twin-turbo spool off the line
+    // Launch clutch engagement allows crisp twin-turbo / NA spool off the line
     const launchSlipRpm =
-      this.currentGear === 1 && absSpeed < 10 && throttle > 0.1 ? 1200 + throttle * 2600 : 1020;
-    const desiredRpm = Math.max(1020, targetWheelRpm, launchSlipRpm);
+      this.currentGear === 1 && absSpeed < 10 && throttle > 0.1
+        ? vPhys.idleRpm + 200 + throttle * 2600
+        : vPhys.idleRpm;
+    const desiredRpm = Math.max(vPhys.idleRpm, targetWheelRpm, launchSlipRpm);
 
-    // Rev-limiter bounce at 7,780 RPM (crisp fuel cut oscillation + exhaust pops!)
-    if (this.revLimiterTimer > 0) {
+    // R-Mode Two-Step Launch Limiter or Redline Rev-Limiter Bounce (per active VehicleDefinition!)
+    if (this.launchArmed) {
+      const twoStepTarget = vPhys.launchRpm - 40 + Math.sin(this.elapsedTime * 54) * 140;
+      this.engineRpm = THREE.MathUtils.lerp(this.engineRpm, twoStepTarget, Math.min(1, dt * 16));
+      this.isRevLimiting = this.engineRpm > vPhys.launchRpm - 180;
+      if (this.engineRpm > vPhys.launchRpm - 250 && this.launchPopCooldown <= 0) {
+        this.launchPopCooldown = 0.115 + Math.random() * 0.045;
+        this.flameBurstTimer = Math.max(this.flameBurstTimer, 0.11);
+        this.audio.triggerExhaustPop(0.58, 1);
+      }
+    } else if (this.revLimiterTimer > 0) {
       this.revLimiterTimer = Math.max(0, this.revLimiterTimer - dt);
       this.isRevLimiting = true;
-      this.engineRpm = THREE.MathUtils.lerp(this.engineRpm, 7420, Math.min(1, dt * 28));
+      this.engineRpm = THREE.MathUtils.lerp(
+        this.engineRpm,
+        vPhys.redlineRpm - 360,
+        Math.min(1, dt * 28)
+      );
     } else {
       this.isRevLimiting = false;
       this.engineRpm = THREE.MathUtils.lerp(
         this.engineRpm,
-        Math.min(7850, desiredRpm),
+        Math.min(vPhys.redlineRpm + 70, desiredRpm),
         Math.min(1, dt * (this.dctShiftTimer > 0 ? 18 : 14))
       );
-      if (this.engineRpm >= 7780 && throttle > 0.2) {
+      if (this.engineRpm >= vPhys.redlineRpm && throttle > 0.2) {
         this.revLimiterTimer = 0.058;
         this.isRevLimiting = true;
         this.flameBurstTimer = Math.max(this.flameBurstTimer, 0.14);
@@ -2034,6 +2811,7 @@ export class ShowroomEngine {
     // High-RPM off-throttle overrun exhaust crackle & pops (synced directly to exhaust flame flashes!)
     this.decelPopTimer = Math.max(0, this.decelPopTimer - dt);
     if (
+      !this.launchArmed &&
       throttle < 0.05 &&
       !isReversing &&
       this.engineRpm > 4100 &&
@@ -2047,23 +2825,31 @@ export class ShowroomEngine {
       this.decelPopTimer = 0.18 + Math.random() * 0.34;
     }
 
-    // Nissan ATTESA E-TS Dynamic AWD Torque Split:
-    // Rear-biased (10/90 normal), routing up to 50% to front axle when rear wheelspin is detected!
+    // Dynamic Drivetrain Torque Split (supports AWD ATTESA/Haldex, pure RWD, and FWD!)
     const rearSlipMax = Math.max(
       Math.abs(this.wheelSlipRatio[2]),
       Math.abs(this.wheelSlipRatio[3])
     );
     let targetFrontSplit: number;
-    if (handbrake) {
-      targetFrontSplit = 0.0; // Center clutch decouples cleanly on handbrake pull!
+    if (vPhys.drivetrain === 'rwd') {
+      targetFrontSplit = 0.0;
+    } else if (vPhys.drivetrain === 'fwd') {
+      targetFrontSplit = 1.0;
+    } else if (this.launchArmed || this.launchSurgeTimer > 0) {
+      targetFrontSplit = vPhys.maxFrontSplit;
+    } else if (handbrake) {
+      targetFrontSplit = 0.0;
     } else if (isDriftSpec) {
-      targetFrontSplit = THREE.MathUtils.clamp(0.05 + Math.max(0, rearSlipMax - 0.18) * 0.35, 0.05, 0.18);
-    } else {
-      // Track AWD: 10% front base -> smoothly up to 50% front under rear slip / hard launch
       targetFrontSplit = THREE.MathUtils.clamp(
-        0.10 + Math.max(0, rearSlipMax - 0.06) * 1.9 + (isBoosting ? 0.12 : 0),
-        0.10,
-        0.50
+        0.05 + Math.max(0, rearSlipMax - 0.18) * 0.35,
+        0.05,
+        Math.min(0.18, vPhys.maxFrontSplit)
+      );
+    } else {
+      targetFrontSplit = THREE.MathUtils.clamp(
+        vPhys.baseFrontSplit + Math.max(0, rearSlipMax - 0.06) * 1.9 + (isBoosting ? 0.12 : 0),
+        vPhys.baseFrontSplit,
+        vPhys.maxFrontSplit
       );
     }
     this.awdFrontSplit = THREE.MathUtils.lerp(
@@ -2073,11 +2859,12 @@ export class ShowroomEngine {
     );
 
     // Compute engine torque -> wheel axle torques
-    const boostMul = isBoosting ? phys.boostMultiplier : 1.0;
+    const launchBoostMul = this.launchSurgeTimer > 0 ? 1.22 : 1.0;
+    const boostMul = (isBoosting ? phys.boostMultiplier : 1.0) * launchBoostMul;
     const rawEngineTorque =
-      this.dctShiftTimer > 0 || this.isRevLimiting
+      this.dctShiftTimer > 0 || this.isRevLimiting || this.launchArmed
         ? 0
-        : this.sampleVr38TorqueNm(this.engineRpm, peakTorqueNm, boostMul) * throttle;
+        : this.sampleEngineTorqueNm(this.engineRpm, peakTorqueNm, boostMul) * throttle;
     const maxSpeedMs = (phys.maxSpeedKmh / 3.6) * (isBoosting ? 1.07 : 1.0);
     const topSpeedCap = !isReversing && vLongCar > maxSpeedMs ? 0 : 1;
     const totalWheelTorque = rawEngineTorque * gearRatio * this.finalDrive * 0.86 * topSpeedCap;
@@ -2240,10 +3027,11 @@ export class ShowroomEngine {
     this.carPos.y = this.avgGroundY;
     this.totalDistanceM += Math.hypot(stepX, stepZ);
 
-    // Track barrier guardrail containment + W-beam metallic scrape sparks!
+    // Track barrier guardrail containment + W-beam metallic scrape sparks / Hakone obstacle impact!
     this.sparkCooldown = Math.max(0, this.sparkCooldown - dt);
-    const col = this.driveWorld.constrainToTrack(this.carPos);
+    const col = driveWorld.constrainToTrack(this.carPos, this.trackCollision);
     if (col.hitWall) {
+      if (speedKmh > 16) this.wallHitDuringStep = true;
       this.carPos.x = col.clampedPos.x;
       this.carPos.z = col.clampedPos.z;
       const vn = this.carVel.dot(col.wallNormal);
@@ -2253,24 +3041,37 @@ export class ShowroomEngine {
         this.carYawRate *= 0.65;
       }
       if (this.driveMap === 'wangan' && speedKmh > 18 && this.sparkCooldown <= 0) {
-        this.driveWorld.spawnScrapeSparks(col.contactPoint, this.carVel, col.wallNormal);
+        driveWorld.spawnScrapeSparks(col.contactPoint, this.carVel, col.wallNormal);
         this.sparkCooldown = 0.042;
         this.bumpShake = Math.min(1, this.bumpShake + 0.42);
+      } else if (this.driveMap === 'hakone' && speedKmh > 10 && this.sparkCooldown <= 0) {
+        driveWorld.spawnTireParticle(col.contactPoint, this.carVel, 0.95, 'snow');
+        this.audio.triggerSuspensionThump(Math.min(1, 0.35 + speedKmh / 95), false);
+        this.sparkCooldown = 0.14;
+        this.bumpShake = Math.min(1, this.bumpShake + 0.52);
       }
     }
 
-    // Twin-turbo boost PSI spool model
+    // Forced-induction boost PSI spool model (0 PSI for naturally aspirated V12/V8 vehicles!)
     const rpmSpool = THREE.MathUtils.clamp((this.engineRpm - 1800) / 4200, 0, 1);
-    const targetBoost =
-      throttle > 0.1 && !this.isRevLimiting
-        ? (isBoosting ? 24.5 : 16.5) * (0.25 + rpmSpool * 0.75) * throttle
-        : 0;
+    const maxPsi = vAudio.hasTurbo ? vAudio.maxBoostPsi : 0;
+    const targetBoost = !vAudio.hasTurbo
+      ? 0
+      : this.launchArmed
+        ? maxPsi * 0.76
+        : throttle > 0.1 && !this.isRevLimiting
+          ? (isBoosting || this.launchSurgeTimer > 0 ? maxPsi : maxPsi * 0.67) *
+            (0.25 + rpmSpool * 0.75) *
+            throttle
+          : 0;
     this.boostPsi = THREE.MathUtils.lerp(this.boostPsi, targetBoost, Math.min(1, dt * 8));
 
     this.currentSlipIntensity = THREE.MathUtils.clamp((maxTireSlip - 0.24) / 0.85, 0, 1);
   }
 
   private updateDriveMode(dt: number) {
+    const driveWorld = this.driveWorld;
+    if (!driveWorld) return;
     // Fixed 120Hz physics accumulator for rock-solid spring-damper & Pacejka stability
     this.physicsAccumulator = Math.min(this.physicsAccumulator + dt, 0.06);
     while (this.physicsAccumulator >= this.FIXED_DT) {
@@ -2286,17 +3087,17 @@ export class ShowroomEngine {
 
     // Apply car 3D world transform & moving directional shadow target
     this.carPos.y = this.avgGroundY;
-    this.car.root.position.set(this.carPos.x, this.avgGroundY, this.carPos.z);
-    this.car.root.rotation.set(0, this.carYaw, 0);
+    this.car?.root.position.set(this.carPos.x, this.avgGroundY, this.carPos.z);
+    this.car?.root.rotation.set(0, this.carYaw, 0);
 
     this.keyLight.position.set(this.carPos.x + 12, this.avgGroundY + 18, this.carPos.z + 10);
     this.keyLight.target.position.set(this.carPos.x, this.avgGroundY, this.carPos.z);
     this.keyLight.target.updateMatrixWorld();
 
-    this.car.setBrakeIntensity(this.currentIsBraking ? 1 : 0);
+    this.car?.setBrakeIntensity(this.currentIsBraking ? 1 : 0);
 
     // Feed real 4-corner suspension heave/pitch/roll, 3D wheel ground offsets & Pacejka wheel spin to CarModel!
-    this.car.updateVisuals(dt, {
+    this.car?.updateVisuals(dt, {
       steerAngle: this.steerAngle,
       linearSpeed: forwardSpeed,
       heave: this.chassisHeave - this.avgGroundY,
@@ -2316,7 +3117,7 @@ export class ShowroomEngine {
       : this.flameBurstTimer > 0
         ? 0.82
         : 0;
-    this.car.setExhaustFlame(flameLevel, this.elapsedTime);
+    this.car?.setExhaustFlame(flameLevel, this.elapsedTime);
 
     // Persistent 4-wheel ribbon skidmarks (rubber marks on Wangan asphalt / carved twin tracks on Hakone snow)
     for (let i = 0; i < 4; i++) {
@@ -2336,7 +3137,7 @@ export class ShowroomEngine {
         skidAlpha = THREE.MathUtils.clamp((wSlip - 0.2) * 1.4, 0.22, 1);
       }
 
-      this.driveWorld.updateWheelSkidmark(
+      driveWorld.updateWheelSkidmark(
         i,
         this.wheelWorldPos[i],
         nextRight,
@@ -2358,7 +3159,7 @@ export class ShowroomEngine {
         for (let i = 0; i < 4; i++) {
           if (i >= 2 || speedKmh > 48 || this.wheelCombinedSlip[i] > 0.25) {
             const sprayInt = Math.min(1, speedRoost * 0.65 + this.wheelCombinedSlip[i] * 0.6);
-            this.driveWorld.spawnTireParticle(
+            driveWorld.spawnTireParticle(
               this.wheelWorldPos[i],
               this.carVel,
               sprayInt,
@@ -2370,7 +3171,7 @@ export class ShowroomEngine {
         this.smokeTimer = 0.028;
         for (let i = 0; i < 4; i++) {
           if (this.wheelCombinedSlip[i] > 0.28 || (i >= 2 && isDrifting)) {
-            this.driveWorld.spawnTireParticle(
+            driveWorld.spawnTireParticle(
               this.wheelWorldPos[i],
               this.carVel,
               Math.max(this.currentSlipIntensity, this.wheelCombinedSlip[i] * 0.8),
@@ -2380,7 +3181,89 @@ export class ShowroomEngine {
         }
       }
     }
-    this.driveWorld.updateEffects(dt);
+    driveWorld.updateEffects(dt);
+    this.weather?.update(dt, this.carPos, this.carVel);
+
+    // Update transient HUD timers (0-100 sprint badge, sector split banner, drift lost flash)
+    if (this.sprintDisplayTimer > 0) {
+      this.sprintDisplayTimer = Math.max(0, this.sprintDisplayTimer - dt);
+      if (this.sprintDisplayTimer === 0) {
+        this.lastSprintResultSec = null;
+      }
+    }
+    if (this.sectorLabelTimer > 0) {
+      this.sectorLabelTimer = Math.max(0, this.sectorLabelTimer - dt);
+      if (this.sectorLabelTimer === 0) {
+        this.lastSectorLabel = null;
+      }
+    }
+    if (this.driftLostTimer > 0) {
+      this.driftLostTimer = Math.max(0, this.driftLostTimer - dt);
+    }
+
+    // Wangan Expressway Lap & 3-Sector Timing via closed-loop spline progressT
+    if (this.driveMap === 'wangan') {
+      if (speedKmh > 3 || this.currentLapMs > 0) {
+        this.currentLapMs += dt * 1000;
+      }
+      const curT = this.trackCollision.progressT;
+      if (curT > this.maxTrackTReached && curT - this.maxTrackTReached < 0.25) {
+        this.maxTrackTReached = curT;
+      }
+
+      if (this.prevTrackT < 0.333 && curT >= 0.333 && this.currentLapMs > 3000) {
+        this.lastSectorLabel = `S1 · ${this.formatLapClock(this.currentLapMs)}`;
+        this.sectorLabelTimer = 2.8;
+      } else if (this.prevTrackT < 0.666 && curT >= 0.666 && this.currentLapMs > 6000) {
+        this.lastSectorLabel = `S2 · ${this.formatLapClock(this.currentLapMs)}`;
+        this.sectorLabelTimer = 2.8;
+      } else if (
+        this.prevTrackT > 0.85 &&
+        curT < 0.15 &&
+        this.maxTrackTReached > 0.72 &&
+        this.currentLapMs > 12000
+      ) {
+        const completedMs = this.currentLapMs;
+        const isBest = this.bestLapMs === null || completedMs < this.bestLapMs;
+        if (isBest) {
+          this.bestLapMs = completedMs;
+          this.saveBestLapToStorage(completedMs);
+        }
+        this.lastSectorLabel = isBest
+          ? `NEW BEST · ${this.formatLapClock(completedMs)}`
+          : `LAP ${this.lapNumber} · ${this.formatLapClock(completedMs)}`;
+        this.sectorLabelTimer = 3.6;
+        this.lapNumber++;
+        this.currentLapMs = 0;
+        this.maxTrackTReached = curT;
+      }
+      this.prevTrackT = curT;
+    }
+
+    // Drift Score & Linked-Corner Combo Multiplier
+    if (this.wallHitDuringStep) {
+      this.wallHitDuringStep = false;
+      if (this.activeDriftScore >= 120) {
+        this.activeDriftScore = 0;
+        this.driftDuration = 0;
+        this.driftMultiplier = 1;
+        this.driftGraceTimer = 0;
+        this.driftLostTimer = 1.65;
+      }
+    } else if (isDrifting && speedKmh > 28) {
+      this.driftGraceTimer = 1.35;
+      this.driftDuration += dt;
+      this.driftMultiplier = Math.min(5, 1 + Math.floor(this.driftDuration / 1.8));
+      this.activeDriftScore += speedKmh * this.currentSlipIntensity * dt * 13.5;
+    } else if (this.activeDriftScore > 0) {
+      this.driftGraceTimer -= dt;
+      if (this.driftGraceTimer <= 0) {
+        this.totalDriftScore += Math.round(this.activeDriftScore * this.driftMultiplier);
+        this.activeDriftScore = 0;
+        this.driftDuration = 0;
+        this.driftMultiplier = 1;
+      }
+    }
 
     let dominantSurface: SurfaceType = this.driveMap === 'hakone' ? 'snow' : 'asphalt';
     if (this.wheelOnKerb[0] || this.wheelOnKerb[1] || this.wheelOnKerb[2] || this.wheelOnKerb[3]) {
@@ -2393,7 +3276,8 @@ export class ShowroomEngine {
       if (wetCount >= 2) dominantSurface = 'wet';
     }
 
-    const throttleForAudio = this.input.forward && !this.isRevLimiting ? 1 : 0;
+    const throttleForAudio =
+      this.launchArmed ? 0.85 : this.input.forward && !this.isRevLimiting ? 1 : 0;
     this.audioFrame.rpm = this.engineRpm;
     this.audioFrame.throttle = throttleForAudio;
     this.audioFrame.boostPsi = this.boostPsi;
@@ -2414,7 +3298,7 @@ export class ShowroomEngine {
       this.telemetryTimer = 0;
 
       if (this.driveCameraMode === 'cockpit') {
-        this.car.updateCockpitCluster(
+        this.car?.updateCockpitCluster(
           Math.round(this.engineRpm),
           speedKmh,
           this.currentGear,
@@ -2424,6 +3308,8 @@ export class ShowroomEngine {
       }
 
       if (this.onTelemetry) {
+        driveWorld.projectToMinimap(this.carPos.x, this.carPos.z, this.driveMap, this.minimapPos);
+        const headingDeg = THREE.MathUtils.radToDeg(Math.atan2(nextFwd.x, nextFwd.z));
         this.onTelemetry({
           speedKmh: Math.round(speedKmh),
           rpm: Math.round(this.engineRpm),
@@ -2434,12 +3320,27 @@ export class ShowroomEngine {
           isRevLimiting: this.isRevLimiting,
           awdFrontPct: Math.round(this.awdFrontSplit * 100),
           handlingMode: this.handlingMode,
+          transmissionMode: this.transmissionMode,
           driveMap: this.driveMap,
           surfaceType: dominantSurface,
           cameraMode: this.driveCameraMode,
-          headlightsOn: this.car.getHeadlightsOn(),
+          headlightsOn: this.car?.getHeadlightsOn() ?? true,
           topSpeedKmh: Math.round(this.topSpeedReached),
           distanceKm: Number((this.totalDistanceM / 1000).toFixed(2)),
+          launchControlArmed: this.launchArmed,
+          zeroToHundredSec: this.lastSprintResultSec,
+          bestZeroToHundredSec: this.bestSprintSec,
+          lapNumber: this.lapNumber,
+          currentLapMs: Math.round(this.currentLapMs),
+          bestLapMs: this.bestLapMs !== null ? Math.round(this.bestLapMs) : null,
+          lastSectorLabel: this.lastSectorLabel,
+          activeDriftScore: Math.round(this.activeDriftScore),
+          driftMultiplier: this.driftMultiplier,
+          totalDriftScore: this.totalDriftScore,
+          driftLostFlash: this.driftLostTimer > 0,
+          minimapX: this.minimapPos.x,
+          minimapY: this.minimapPos.y,
+          minimapHeadingDeg: headingDeg,
         });
       }
     }
@@ -2463,16 +3364,17 @@ export class ShowroomEngine {
     const vibY =
       shakeAmp > 0.004 ? Math.cos(this.elapsedTime * 68) * shakeAmp * shakeScale * 1.25 : 0;
 
-    if (this.driveCameraMode === 'cockpit') {
-      // RHD GT-R Cockpit Driver Camera mounted to chassisGroup so you feel heave, pitch & roll!
+    if (this.driveCameraMode === 'cockpit' && this.car) {
+      // Driver Cockpit Camera mounted to chassisGroup (automatically adapts to RHD or LHD!)
+      const [ex, ey, ez] = this.vehicleDef.physics.cockpitEyeLocal;
       const headSwayX = THREE.MathUtils.clamp(-this.lastLatAccel * 0.0032, -0.04, 0.04);
       const headSwayZ = THREE.MathUtils.clamp(-this.lastLongAccel * 0.0025, -0.035, 0.035);
 
       this.car.chassisGroup.updateWorldMatrix(true, false);
-      this.cockpitLocalEye.set(-0.33 + headSwayX + vibX, 0.985 + vibY, -0.16 + headSwayZ);
+      this.cockpitLocalEye.set(ex + headSwayX + vibX, ey + vibY, ez + headSwayZ);
       this.cockpitLocalLook.set(
-        -0.31 + this.steerAngle * 0.35 + vibX * 0.5,
-        0.88 - this.chassisPitch * 0.4 + vibY * 0.5,
+        ex + 0.02 + this.steerAngle * 0.35 + vibX * 0.5,
+        ey - 0.105 - this.chassisPitch * 0.4 + vibY * 0.5,
         1.95
       );
       this.car.chassisGroup.localToWorld(this.cockpitLocalEye);
@@ -2502,7 +3404,7 @@ export class ShowroomEngine {
       this.scratchCamLook.y += 0.72;
 
       this.chaseCamPos.lerp(this.scratchCamPos, Math.min(1, dt * 5.2));
-      if (this.driveMap === 'hakone') {
+      if (this.driveMap === 'hakone' && this.driveWorld) {
         this.driveWorld.sampleSurface(this.chaseCamPos.x, this.chaseCamPos.z, this.surfaceSample);
         this.chaseCamPos.y = Math.max(this.chaseCamPos.y, this.surfaceSample.height + 0.9);
       }
@@ -2521,7 +3423,7 @@ export class ShowroomEngine {
       this.scratchCamLook.y += 0.82 - this.chassisPitch * 2.2;
 
       this.chaseCamPos.lerp(this.scratchCamPos, Math.min(1, dt * 7.8));
-      if (this.driveMap === 'hakone') {
+      if (this.driveMap === 'hakone' && this.driveWorld) {
         this.driveWorld.sampleSurface(this.chaseCamPos.x, this.chaseCamPos.z, this.surfaceSample);
         this.chaseCamPos.y = Math.max(this.chaseCamPos.y, this.surfaceSample.height + 0.95);
       }
@@ -2545,10 +3447,19 @@ export class ShowroomEngine {
   }
 
   private animate = (now: number) => {
+    if (this.contextLost) return;
     this.animFrameId = requestAnimationFrame(this.animate);
-    const dt = Math.min(0.05, (now - this.lastTime) / 1000);
+    const dt = Math.min(0.05, Math.max(0, (now - this.lastTime) / 1000));
     this.lastTime = now;
     this.elapsedTime += dt;
+
+    this.fpsFrames++;
+    this.fpsAccum += dt;
+    if (this.fpsAccum >= 0.45) {
+      this.currentFps = Math.max(1, Math.round(this.fpsFrames / this.fpsAccum));
+      this.fpsFrames = 0;
+      this.fpsAccum = 0;
+    }
 
     if (this.mode === 'showroom') {
       this.updateShowroom(dt);
@@ -2564,6 +3475,7 @@ export class ShowroomEngine {
   };
 
   public dispose() {
+    this.isDisposed = true;
     cancelAnimationFrame(this.animFrameId);
     this.cleanupListeners();
     this.audio.dispose();
@@ -2593,11 +3505,13 @@ export class ShowroomEngine {
       envTex.dispose();
     }
     this.studioEnvs.clear();
-    this.driveEnv.dispose();
+    this.driveEnv?.dispose();
     this.snowDriveEnv?.dispose();
-    this.driveWorld.dispose();
+    this.driveWorld?.dispose();
+    this.weather?.dispose();
 
-    this.car.dispose();
+    this.car?.dispose();
+    this.car = null;
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

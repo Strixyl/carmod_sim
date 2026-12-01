@@ -1,13 +1,14 @@
 import { X } from '@phosphor-icons/react';
 import { useEffect } from 'react';
-import { VEHICLE_IDENTITY } from '../data/vehicleConfig';
+import { VehicleDefinition } from '../vehicles/types';
 
 interface BlueprintModalProps {
   open: boolean;
+  vehicle: VehicleDefinition;
   onClose: () => void;
 }
 
-export function BlueprintModal({ open, onClose }: BlueprintModalProps) {
+export function BlueprintModal({ open, vehicle, onClose }: BlueprintModalProps) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -17,7 +18,8 @@ export function BlueprintModal({ open, onClose }: BlueprintModalProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!open || !vehicle.identity.blueprintUrl) return null;
+  const id = vehicle.identity;
 
   return (
     <div
@@ -32,7 +34,7 @@ export function BlueprintModal({ open, onClose }: BlueprintModalProps) {
           <div>
             <p className="blueprint-eyebrow">TECHNICAL SPECIFICATION SHEET · SCALE 1:10</p>
             <h2 id="blueprint-modal-title" className="blueprint-title">
-              {VEHICLE_IDENTITY.brand} {VEHICLE_IDENTITY.model} {VEHICLE_IDENTITY.edition}
+              {id.brand} {id.model} {id.edition}
             </h2>
           </div>
           <button
@@ -47,18 +49,18 @@ export function BlueprintModal({ open, onClose }: BlueprintModalProps) {
 
         <div className="blueprint-body">
           <img
-            src="/blueprint.jpg"
-            alt="Nissan GT-R R35 LB-WORKS technical blueprint sheet showing front, rear, side, top views and aerodynamic parts"
+            src={id.blueprintUrl}
+            alt={`${id.brand} ${id.model} ${id.edition} technical blueprint sheet`}
             className="blueprint-image"
           />
         </div>
 
         <div className="blueprint-footer">
-          <span>L {VEHICLE_IDENTITY.dimensions.lengthMm} mm</span>
-          <span>W {VEHICLE_IDENTITY.dimensions.widthMm} mm</span>
-          <span>H {VEHICLE_IDENTITY.dimensions.heightMm} mm</span>
-          <span>Weight {VEHICLE_IDENTITY.dimensions.weightKg} kg</span>
-          <span>ADVAN NEOVA AD09 · 20&quot; Forged</span>
+          <span>L {id.dimensions.lengthMm} mm</span>
+          <span>W {id.dimensions.widthMm} mm</span>
+          <span>H {id.dimensions.heightMm} mm</span>
+          <span>Weight {id.dimensions.weightKg} kg</span>
+          <span>{id.engineLabel} · {id.drivetrainLabel}</span>
         </div>
       </div>
     </div>

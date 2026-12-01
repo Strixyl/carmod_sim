@@ -29,6 +29,13 @@ export interface SurfaceSample {
   onKerb: boolean;
 }
 
+export interface MinimapData {
+  pathD: string;
+  startX: number;
+  startY: number;
+  sectors: Array<{ x: number; y: number }>;
+}
+
 interface BillowingParticle {
   sprite: THREE.Sprite;
   vel: THREE.Vector3;
@@ -57,6 +64,12 @@ interface SkidRibbon {
   prevActive: boolean;
   prevLeft: THREE.Vector3;
   prevRight: THREE.Vector3;
+}
+
+interface CircleCollider {
+  x: number;
+  z: number;
+  radius: number;
 }
 
 /**
@@ -363,6 +376,8 @@ export class DriveWorld {
   private readonly fxGroup = new THREE.Group();
 
   private activeMap: DriveMapId = 'wangan';
+  private wanganBuilt = false;
+  private hakoneBuilt = false;
 
   // Wangan Expressway spline data
   public readonly curve: THREE.CatmullRomCurve3;
@@ -371,9 +386,24 @@ export class DriveWorld {
   private readonly sampleCount = 360;
   private readonly trackLength: number;
 
-  // Hakone Alpine Pass bounds
+  // Hakone Alpine Pass bounds & solid obstacle colliders (trees & boulders)
   private readonly hakonePlayRadius = 255;
+  private readonly hakoneObstacles: CircleCollider[] = [];
   private lastNearestIdx = 0;
+
+  // Cached SVG minimap projection bounds & path data
+  private wanganMinimapCache: {
+    data: MinimapData;
+    cx: number;
+    cz: number;
+    scale: number;
+  } | null = null;
+  private hakoneMinimapCache: {
+    data: MinimapData;
+    cx: number;
+    cz: number;
+    scale: number;
+  } | null = null;
 
   // Reusable scratch vectors (zero per-frame GC allocation!)
   private readonly scratchRel = new THREE.Vector3();
@@ -467,9 +497,7 @@ export class DriveWorld {
 
     this.group.add(this.wanganGroup, this.hakoneGroup, this.fxGroup);
 
-    // Build Map A (Wangan Wet Expressway), Map B (Hakone Snowy Pass), and shared VFX systems
-    this.buildWanganExpressway();
-    this.buildHakoneSnowPass();
+    // Build shared VFX systems; each driving map builds lazily on first activation!
     this.buildBillowingParticlePool();
     this.buildSkidmarkRibbons();
     this.buildSparkPool();
@@ -478,7 +506,18 @@ export class DriveWorld {
     this.group.visible = false;
   }
 
+  private ensureMapBuilt(mapId: DriveMapId) {
+    if (mapId === 'wangan' && !this.wanganBuilt) {
+      this.wanganBuilt = true;
+      this.buildWanganExpressway();
+    } else if (mapId === 'hakone' && !this.hakoneBuilt) {
+      this.hakoneBuilt = true;
+      this.buildHakoneSnowPass();
+    }
+  }
+
   public setMap(mapId: DriveMapId) {
+    this.ensureMapBuilt(mapId);
     this.activeMap = mapId;
     this.lastNearestIdx = 0;
     this.wanganGroup.visible = mapId === 'wangan';
@@ -499,6 +538,103 @@ export class DriveWorld {
 
   public getMap(): DriveMapId {
     return this.activeMap;
+  }
+
+  private ensureMinimapCache(mapId: DriveMapId) {
+    if (mapId === 'wangan') {
+      if (this.wanganMinimapCache) return this.wanganMinimapCache;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (let i = 0; i < this.trackSamples.length; i++) {
+        const p = this.trackSamples[i].point;
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.z < minZ) minZ = p.z;
+        if (p.z > maxZ) maxZ = p.z;
+      }
+      const span = Math.max(maxX - minX, maxZ - minZ, 1);
+      const scale = 82 / span;
+      const cx = (minX + maxX) * 0.5;
+      const cz = (minZ + maxZ) * 0.5;
+
+      const projX = (wx: number) => 50 + (wx - cx) * scale;
+      const projY = (wz: number) => 50 - (wz - cz) * scale;
+
+      const cmds: string[] = [];
+      for (let i = 0; i < this.trackSamples.length; i += 3) {
+        const p = this.trackSamples[i].point;
+        cmds.push(`${i === 0 ? 'M' : 'L'}${projX(p.x).toFixed(1)},${projY(p.z).toFixed(1)}`);
+      }
+      cmds.push('Z');
+
+      const s0 = this.trackSamples[0].point;
+      const s1 = this.trackSamples[120].point;
+      const s2 = this.trackSamples[240].point;
+
+      this.wanganMinimapCache = {
+        cx,
+        cz,
+        scale,
+        data: {
+          pathD: cmds.join(' '),
+          startX: projX(s0.x),
+          startY: projY(s0.z),
+          sectors: [
+            { x: projX(s1.x), y: projY(s1.z) },
+            { x: projX(s2.x), y: projY(s2.z) },
+          ],
+        },
+      };
+      return this.wanganMinimapCache;
+    }
+
+    if (this.hakoneMinimapCache) return this.hakoneMinimapCache;
+    const scale = 82 / (this.hakonePlayRadius * 2);
+    const cx = 0;
+    const cz = 0;
+    const projX = (wx: number) => 50 + (wx - cx) * scale;
+    const projY = (wz: number) => 50 - (wz - cz) * scale;
+
+    const cmds: string[] = [];
+    const steps = 96;
+    for (let i = 0; i < steps; i++) {
+      const ang = (i / steps) * Math.PI * 2;
+      const r = 115 + Math.sin(ang * 2) * 38 + Math.cos(ang * 3) * 18;
+      const wx = 15 + Math.cos(ang) * r;
+      const wz = 25 + Math.sin(ang) * r;
+      cmds.push(`${i === 0 ? 'M' : 'L'}${projX(wx).toFixed(1)},${projY(wz).toFixed(1)}`);
+    }
+    cmds.push('Z');
+
+    this.hakoneMinimapCache = {
+      cx,
+      cz,
+      scale,
+      data: {
+        pathD: cmds.join(' '),
+        startX: projX(0),
+        startY: projY(0),
+        sectors: [],
+      },
+    };
+    return this.hakoneMinimapCache;
+  }
+
+  public getMinimapData(mapId: DriveMapId): MinimapData {
+    return this.ensureMinimapCache(mapId).data;
+  }
+
+  public projectToMinimap(
+    x: number,
+    z: number,
+    mapId: DriveMapId,
+    out: { x: number; y: number }
+  ): void {
+    const cache = this.ensureMinimapCache(mapId);
+    out.x = THREE.MathUtils.clamp(50 + (x - cache.cx) * cache.scale, 4, 96);
+    out.y = THREE.MathUtils.clamp(50 - (z - cache.cz) * cache.scale, 4, 96);
   }
 
   public clearEffects() {
@@ -1093,12 +1229,18 @@ export class DriveWorld {
       if (Math.abs(tx) < 14 && tz > -20 && tz < 95) continue;
 
       const ty = this.getHakoneHeight(tx, tz);
+      const scale = 0.8 + ((i * 17) % 10) * 0.085;
       treePositions.push({
         x: tx,
         y: ty,
         z: tz,
-        scale: 0.8 + ((i * 17) % 10) * 0.085,
+        scale,
         rot: r1 * Math.PI * 2,
+      });
+      this.hakoneObstacles.push({
+        x: tx,
+        z: tz,
+        radius: 0.72 * scale,
       });
     }
 
@@ -1160,11 +1302,19 @@ export class DriveWorld {
       const rz = Math.sin(a) * d;
       if (this.isOnHakonePassRoad(rx, rz) || (Math.abs(rx) < 15 && rz > -15 && rz < 85)) continue;
       const ry = this.getHakoneHeight(rx, rz);
+      const sx = 1.1 + (i % 5) * 0.35;
+      const sy = 0.65 + (i % 3) * 0.25;
+      const sz = 1.0 + ((i + 2) % 4) * 0.3;
       dummy.position.set(rx, ry + 0.35, rz);
       dummy.rotation.set(a, a * 1.7, a * 0.6);
-      dummy.scale.set(1.1 + (i % 5) * 0.35, 0.65 + (i % 3) * 0.25, 1.0 + ((i + 2) % 4) * 0.3);
+      dummy.scale.set(sx, sy, sz);
       dummy.updateMatrix();
       rocks.setMatrixAt(rIdx++, dummy.matrix);
+      this.hakoneObstacles.push({
+        x: rx,
+        z: rz,
+        radius: 1.05 * Math.max(sx, sz),
+      });
     }
     this.hakoneGroup.add(rocks);
 
@@ -1676,32 +1826,59 @@ export class DriveWorld {
     out.onKerb = onKerb;
   }
 
-  public constrainToTrack(pos: THREE.Vector3): TrackCollisionResult {
+  public constrainToTrack(pos: THREE.Vector3, out: TrackCollisionResult): TrackCollisionResult {
+    out.clampedPos.copy(pos);
+    out.hitWall = false;
+    out.wallNormal.set(0, 0, 0);
+    out.contactPoint.copy(pos);
+    out.progressT = 0;
+
     if (this.activeMap === 'hakone') {
+      const carRadius = 1.08;
+
+      // Check solid snow-pine & alpine granite boulder colliders
+      for (let i = 0; i < this.hakoneObstacles.length; i++) {
+        const obs = this.hakoneObstacles[i];
+        const dx = out.clampedPos.x - obs.x;
+        const dz = out.clampedPos.z - obs.z;
+        const minDist = obs.radius + carRadius;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < minDist * minDist) {
+          const dist = Math.sqrt(distSq);
+          const nx = dist > 0.0001 ? dx / dist : 1;
+          const nz = dist > 0.0001 ? dz / dist : 0;
+          const cx = obs.x + nx * minDist;
+          const cz = obs.z + nz * minDist;
+          const cy = this.getHakoneHeight(cx, cz);
+
+          out.clampedPos.set(cx, cy, cz);
+          out.hitWall = true;
+          out.wallNormal.set(nx, 0, nz);
+          out.contactPoint.set(
+            obs.x + nx * obs.radius,
+            this.getHakoneHeight(obs.x + nx * obs.radius, obs.z + nz * obs.radius) + 0.35,
+            obs.z + nz * obs.radius
+          );
+        }
+      }
+
       // Soft mountain-basin perimeter boundary keeping free-roam inside the 510m diameter snowy pass
-      const dist = Math.hypot(pos.x, pos.z);
+      const dist = Math.hypot(out.clampedPos.x, out.clampedPos.z);
       if (dist > this.hakonePlayRadius) {
         const inv = 1 / dist;
-        const nx = -pos.x * inv;
-        const nz = -pos.z * inv;
-        const cx = pos.x * (this.hakonePlayRadius * inv);
-        const cz = pos.z * (this.hakonePlayRadius * inv);
+        const nx = -out.clampedPos.x * inv;
+        const nz = -out.clampedPos.z * inv;
+        const cx = out.clampedPos.x * (this.hakonePlayRadius * inv);
+        const cz = out.clampedPos.z * (this.hakonePlayRadius * inv);
         const cy = this.getHakoneHeight(cx, cz);
-        return {
-          clampedPos: new THREE.Vector3(cx, cy, cz),
-          hitWall: true,
-          wallNormal: new THREE.Vector3(nx, 0, nz),
-          contactPoint: new THREE.Vector3(cx, cy, cz),
-          progressT: 0,
-        };
+
+        out.clampedPos.set(cx, cy, cz);
+        out.hitWall = true;
+        out.wallNormal.set(nx, 0, nz);
+        out.contactPoint.set(cx, cy, cz);
       }
-      return {
-        clampedPos: pos.clone(),
-        hitWall: false,
-        wallNormal: new THREE.Vector3(),
-        contactPoint: pos.clone(),
-        progressT: 0,
-      };
+
+      return out;
     }
 
     const bestIdx = this.findNearestTrackIndex(pos.x, pos.z);
@@ -1710,24 +1887,19 @@ export class DriveWorld {
     this.scratchRel.set(pos.x - s.point.x, 0, pos.z - s.point.z);
     const lateral = this.scratchRel.dot(s.rightXZ);
     const maxLat = this.roadHalfWidth + 0.35;
+    out.progressT = s.t;
 
     if (Math.abs(lateral) > maxLat) {
       const sign = Math.sign(lateral);
       const excess = Math.abs(lateral) - maxLat;
-      const clampedPos = pos.clone().addScaledVector(s.rightXZ, -sign * excess);
-      const wallNormal = s.rightXZ.clone().multiplyScalar(-sign);
-      const contactPoint = clampedPos.clone().addScaledVector(s.rightXZ, sign * 0.92);
-      contactPoint.y = this.computeWanganBankedY(s, sign * (this.roadHalfWidth + 1.2));
-      return { clampedPos, hitWall: true, wallNormal, contactPoint, progressT: s.t };
+      out.clampedPos.copy(pos).addScaledVector(s.rightXZ, -sign * excess);
+      out.wallNormal.copy(s.rightXZ).multiplyScalar(-sign);
+      out.contactPoint.copy(out.clampedPos).addScaledVector(s.rightXZ, sign * 0.92);
+      out.contactPoint.y = this.computeWanganBankedY(s, sign * (this.roadHalfWidth + 1.2));
+      out.hitWall = true;
     }
 
-    return {
-      clampedPos: pos.clone(),
-      hitWall: false,
-      wallNormal: new THREE.Vector3(),
-      contactPoint: pos.clone(),
-      progressT: s.t,
-    };
+    return out;
   }
 
   public dispose() {
