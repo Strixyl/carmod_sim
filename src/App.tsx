@@ -605,7 +605,7 @@ export function App() {
     window.history.replaceState(null, '', hash);
 
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      void navigator.clipboard.writeText(url).catch(() => {});
+      void navigator.clipboard.writeText(url).catch(() => { });
     }
 
     setLinkCopied(true);
@@ -833,9 +833,8 @@ export function App() {
 
       {/* Subtle Vignette for Editorial Contrast without Mudding the Car */}
       <div
-        className={`studio-vignette ${mode === 'drive' ? 'is-drive' : ''} ${
-          mode === 'showroom' && studioEnv === 'cyclorama' ? 'is-light-studio' : ''
-        }`}
+        className={`studio-vignette ${mode === 'drive' ? 'is-drive' : ''} ${mode === 'showroom' && studioEnv === 'cyclorama' ? 'is-light-studio' : ''
+          }`}
         aria-hidden="true"
       />
 

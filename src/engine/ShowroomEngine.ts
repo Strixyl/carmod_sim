@@ -4,6 +4,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ProjectedCallout } from '../components/ExplodedCallouts';
 import { getVehicleEntry } from '../vehicles/registry';
@@ -312,6 +313,60 @@ const SOFT_AUTOMOTIVE_REFLECTOR_SHADER = {
   `,
 };
 
+const CINEMATIC_NIGHT_GRADE_SHADER = {
+  name: 'CinematicNightGradeShader',
+  uniforms: {
+    tDiffuse: { value: null },
+    uVignette: { value: 0.28 },
+    uChroma: { value: 0.0 },
+    uNightGrade: { value: 1.0 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uVignette;
+    uniform float uChroma;
+    uniform float uNightGrade;
+    varying vec2 vUv;
+
+    void main() {
+      vec2 centered = vUv - 0.5;
+      float r2 = dot(centered, centered);
+
+      vec3 col;
+      if (uChroma > 0.0001) {
+        vec2 offset = centered * (uChroma * r2 * 2.2);
+        col.r = texture2D(tDiffuse, vUv + offset).r;
+        col.g = texture2D(tDiffuse, vUv).g;
+        col.b = texture2D(tDiffuse, vUv - offset).b;
+      } else {
+        col = texture2D(tDiffuse, vUv).rgb;
+      }
+
+      if (uNightGrade > 0.001) {
+        // Subtle cinematic Wangan midnight split-tone: deep indigo shadows + warm amber highlight sheen
+        float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+        vec3 shadowTint = vec3(0.92, 0.96, 1.08);
+        vec3 highTint = vec3(1.04, 1.0, 0.96);
+        vec3 graded = col * mix(shadowTint, highTint, smoothstep(0.08, 0.85, luma));
+        col = mix(col, graded, uNightGrade);
+      }
+
+      // Soft photographic lens vignette
+      float vig = clamp(1.0 - r2 * uVignette * 2.1, 0.42, 1.0);
+      col *= vig;
+
+      gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
+    }
+  `,
+};
+
 export class ShowroomEngine {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
@@ -322,6 +377,7 @@ export class ShowroomEngine {
   private renderPass: RenderPass;
   private gtaoPass: GTAOPass;
   private bloomPass: UnrealBloomPass;
+  private nightGradePass: ShaderPass;
   private outputPass: OutputPass;
 
   private studioEnvs = new Map<StudioEnvironmentId, THREE.Texture>();
@@ -769,8 +825,12 @@ export class ShowroomEngine {
     };
     this.composer.addPass(this.gtaoPass);
 
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(initW, initH), 0.38, 0.45, 1.05);
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(initW, initH), 0.34, 0.42, 1.42);
     this.composer.addPass(this.bloomPass);
+
+    this.nightGradePass = new ShaderPass(CINEMATIC_NIGHT_GRADE_SHADER);
+    this.nightGradePass.enabled = false;
+    this.composer.addPass(this.nightGradePass);
 
     this.outputPass = new OutputPass();
     this.composer.addPass(this.outputPass);
@@ -963,6 +1023,8 @@ export class ShowroomEngine {
       fog.density = 0.0021;
 
       this.bloomPass.strength = 0.34;
+      this.bloomPass.radius = 0.45;
+      this.bloomPass.threshold = 1.05;
       this.renderer.toneMappingExposure = 0.94;
       this.keyLight.color.setHex(0xfff1e4);
       this.keyLight.intensity = 2.15;
@@ -975,22 +1037,26 @@ export class ShowroomEngine {
       this.hemiLight.intensity = 0.85;
     } else {
       this.scene.environment = this.getOrCreateDriveEnv();
-      (this.scene.background as THREE.Color).setHex(0x0b1020);
-      fog.color.setHex(0x111728);
-      fog.density = 0.0020;
+      (this.scene.background as THREE.Color).setHex(0x060a16);
+      fog.color.setHex(0x080d1d);
+      fog.density = 0.00175;
 
-      this.bloomPass.strength = 0.42;
-      this.renderer.toneMappingExposure = 1.08;
-      this.keyLight.color.setHex(0xffdfc2);
-      this.keyLight.intensity = 2.05;
-      this.rimLight.color.setHex(0x88b4ff);
-      this.rimLight.intensity = 1.15;
-      this.fillLight.color.setHex(0x6c88b8);
-      this.fillLight.intensity = 0.5;
-      this.hemiLight.color.setHex(0x88a8dc);
-      this.hemiLight.groundColor.setHex(0x0c111d);
-      this.hemiLight.intensity = 0.55;
+      this.bloomPass.strength = 0.48;
+      this.bloomPass.radius = 0.52;
+      this.bloomPass.threshold = 1.05;
+      this.renderer.toneMappingExposure = 1.02;
+      // Deep midnight moonlight contrast so headlights, taillights, neon & overhead streetlamps truly pop!
+      this.keyLight.color.setHex(0x9cbef5);
+      this.keyLight.intensity = 0.68;
+      this.rimLight.color.setHex(0x5daeff);
+      this.rimLight.intensity = 1.05;
+      this.fillLight.color.setHex(0x704892);
+      this.fillLight.intensity = 0.32;
+      this.hemiLight.color.setHex(0x3d5c91);
+      this.hemiLight.groundColor.setHex(0x060a14);
+      this.hemiLight.intensity = 0.32;
     }
+    this.syncPostProcessingState();
   }
 
   private snapChaseCameraBehindCar() {
@@ -1014,11 +1080,13 @@ export class ShowroomEngine {
     if (this.graphicsQuality === 'performance') {
       this.gtaoPass.enabled = false;
       this.bloomPass.enabled = false;
+      this.nightGradePass.enabled = false;
       return;
     }
     this.bloomPass.enabled = true;
     this.gtaoPass.enabled =
       this.mode === 'showroom' && this.viewMode === 'showcase' && this.activePreset !== 'interior';
+    this.nightGradePass.enabled = this.mode === 'drive' && this.driveMap === 'wangan';
   }
 
   public setGraphicsQuality(quality: GraphicsQuality) {
@@ -1680,7 +1748,10 @@ export class ShowroomEngine {
       this.scene.environment = this.getOrCreateStudioEnv(this.studioEnvId);
 
       this.syncPostProcessingState();
-      this.bloomPass.strength = 0.38;
+      this.bloomPass.strength = 0.34;
+      this.bloomPass.radius = 0.42;
+      this.bloomPass.threshold = 1.42;
+      this.scene.environmentRotation.y = 0;
 
       this.car?.root.position.set(0, 0, 0);
       this.car?.root.rotation.set(0, 0, 0);
@@ -3179,10 +3250,44 @@ export class ShowroomEngine {
             );
           }
         }
+      } else if (this.driveMap === 'wangan' && speedKmh > 95) {
+        // High-speed wet expressway tire mist roost plumes off rear tires!
+        this.smokeTimer = 0.055;
+        const wetRoost = THREE.MathUtils.clamp((speedKmh - 95) / 180, 0.14, 0.62);
+        for (let i = 2; i < 4; i++) {
+          driveWorld.spawnTireParticle(this.wheelWorldPos[i], this.carVel, wetRoost, 'wet');
+        }
       }
     }
+    driveWorld.updateAtmosphere(
+      dt,
+      this.elapsedTime,
+      this.carPos,
+      nextFwd,
+      this.currentIsBraking ? 1 : 0
+    );
     driveWorld.updateEffects(dt);
-    this.weather?.update(dt, this.carPos, this.carVel);
+    this.weather?.update(
+      dt,
+      this.carPos,
+      this.carVel,
+      nextFwd,
+      this.car?.getHeadlightsOn() ?? true
+    );
+
+    // Subtly rotate Wangan night IBL with car heading + update speed-reactive night cinematic pass
+    if (this.driveMap === 'wangan') {
+      this.scene.environmentRotation.y = -this.carYaw * 0.38 + this.elapsedTime * 0.045;
+      if (this.nightGradePass.enabled) {
+        const highSpeedFrac = THREE.MathUtils.clamp((speedKmh - 165) / 170, 0, 1);
+        const targetChroma = highSpeedFrac * 0.0045 + (this.currentIsBoosting ? 0.0055 : 0);
+        this.nightGradePass.uniforms.uChroma.value = THREE.MathUtils.lerp(
+          this.nightGradePass.uniforms.uChroma.value as number,
+          targetChroma,
+          Math.min(1, dt * 7)
+        );
+      }
+    }
 
     // Update transient HUD timers (0-100 sprint badge, sector split banner, drift lost flash)
     if (this.sprintDisplayTimer > 0) {
@@ -3483,6 +3588,7 @@ export class ShowroomEngine {
     this.renderPass.dispose();
     this.gtaoPass.dispose();
     this.bloomPass.dispose();
+    this.nightGradePass.dispose();
     this.outputPass.dispose();
     this.composer.dispose();
 

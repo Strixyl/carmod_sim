@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { heightfieldToNormalTexture } from './proceduralAssets';
 
 export type DriveMapId = 'wangan' | 'hakone';
 export type SurfaceType = 'asphalt' | 'wet' | 'kerb' | 'snow';
@@ -74,11 +75,13 @@ interface CircleCollider {
 
 /**
  * Generates wet Wangan expressway asphalt textures with organic glossy puddles
- * in the roughnessMap so twilight sky, lamps, and tail lights reflect cleanly.
+ * in both roughnessMap and normalMap (micro-grain aggregate on damp asphalt,
+ * mirror-smooth flattened normals inside rain puddles).
  */
 function createWetExpresswayTextures(repeatY: number): {
   map: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
+  normalMap: THREE.DataTexture;
 } {
   const size = 512;
   const cCanvas = document.createElement('canvas');
@@ -91,34 +94,46 @@ function createWetExpresswayTextures(repeatY: number): {
   rCanvas.height = size;
   const rCtx = rCanvas.getContext('2d')!;
 
-  ctx.fillStyle = '#151820';
+  ctx.fillStyle = '#11151e';
   ctx.fillRect(0, 0, size, size);
-  rCtx.fillStyle = '#b0b0b0'; // Damp asphalt ~0.69 roughness
+  rCtx.fillStyle = '#a4a4a4'; // Damp asphalt ~0.64 roughness
   rCtx.fillRect(0, 0, size, size);
 
-  // Fine asphalt mineral grain
-  for (let i = 0; i < 16000; i++) {
-    const x = Math.random() * size;
-    const y = Math.random() * size;
-    const v = 16 + Math.floor(Math.random() * 20);
-    ctx.fillStyle = `rgb(${v},${v + 2},${v + 6})`;
-    ctx.fillRect(x, y, 2, 2);
+  // Fine asphalt mineral grain + micro-heightfield for procedural asphalt normalMap
+  const height = new Float32Array(size * size);
+  let seed = 133791;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < size * size; i++) {
+    height[i] = 0.42 + rand() * 0.28;
   }
 
-  // Organic rain puddles (dark glossy patches in roughnessMap ~0.08!)
-  for (let i = 0; i < 24; i++) {
-    const cx = Math.random() * size;
-    const cy = Math.random() * size;
-    const rx = 26 + Math.random() * 74;
-    const ry = 42 + Math.random() * 110;
+  for (let i = 0; i < 18000; i++) {
+    const x = Math.floor(rand() * size);
+    const y = Math.floor(rand() * size);
+    const v = 14 + Math.floor(rand() * 20);
+    ctx.fillStyle = `rgb(${v},${v + 2},${v + 7})`;
+    ctx.fillRect(x, y, 2, 2);
+    const hVal = 0.2 + rand() * 0.8;
+    height[y * size + x] = hVal;
+  }
+
+  // Organic rain puddles (dark glossy patches in roughnessMap ~0.05!)
+  for (let i = 0; i < 28; i++) {
+    const cx = rand() * size;
+    const cy = rand() * size;
+    const rx = 28 + rand() * 78;
+    const ry = 46 + rand() * 118;
 
     rCtx.save();
     rCtx.translate(cx, cy);
     rCtx.scale(1, ry / rx);
     const rg = rCtx.createRadialGradient(0, 0, 4, 0, 0, rx);
-    rg.addColorStop(0, 'rgba(18, 18, 18, 0.94)');
-    rg.addColorStop(0.65, 'rgba(34, 34, 34, 0.72)');
-    rg.addColorStop(1, 'rgba(176, 176, 176, 0)');
+    rg.addColorStop(0, 'rgba(12, 12, 12, 0.96)');
+    rg.addColorStop(0.65, 'rgba(26, 26, 26, 0.78)');
+    rg.addColorStop(1, 'rgba(164, 164, 164, 0)');
     rCtx.fillStyle = rg;
     rCtx.beginPath();
     rCtx.arc(0, 0, rx, 0, Math.PI * 2);
@@ -129,7 +144,7 @@ function createWetExpresswayTextures(repeatY: number): {
     ctx.translate(cx, cy);
     ctx.scale(1, ry / rx);
     const cg = ctx.createRadialGradient(0, 0, 4, 0, 0, rx);
-    cg.addColorStop(0, 'rgba(6, 9, 16, 0.42)');
+    cg.addColorStop(0, 'rgba(4, 7, 14, 0.52)');
     cg.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = cg;
     ctx.beginPath();
@@ -138,22 +153,37 @@ function createWetExpresswayTextures(repeatY: number): {
     ctx.restore();
   }
 
-  // Polished wheel-track grooves
+  // Polished wheel-track grooves (smoother + slightly darker)
   for (const tx of [128, 384]) {
-    const g = ctx.createLinearGradient(tx - 34, 0, tx + 34, 0);
+    const g = ctx.createLinearGradient(tx - 36, 0, tx + 36, 0);
     g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(0.5, 'rgba(6,8,12,0.38)');
+    g.addColorStop(0.5, 'rgba(5,7,12,0.44)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g;
-    ctx.fillRect(tx - 34, 0, 68, size);
+    ctx.fillRect(tx - 36, 0, 72, size);
+
+    const rg = rCtx.createLinearGradient(tx - 34, 0, tx + 34, 0);
+    rg.addColorStop(0, 'rgba(0,0,0,0)');
+    rg.addColorStop(0.5, 'rgba(40,40,40,0.42)');
+    rg.addColorStop(1, 'rgba(0,0,0,0)');
+    rCtx.fillStyle = rg;
+    rCtx.fillRect(tx - 34, 0, 68, size);
+  }
+
+  // Flatten asphalt micro-grain heightfield inside puddles so puddles act like smooth wet mirrors!
+  const rData = rCtx.getImageData(0, 0, size, size).data;
+  for (let i = 0; i < size * size; i++) {
+    const rough01 = rData[i * 4] / 255;
+    const grainKeep = THREE.MathUtils.smoothstep(rough01, 0.14, 0.42);
+    height[i] = 0.5 + (height[i] - 0.5) * grainKeep;
   }
 
   // Crisp reflective expressway shoulder & dashed lane lines
-  ctx.fillStyle = 'rgba(235, 242, 250, 0.78)';
+  ctx.fillStyle = 'rgba(235, 242, 252, 0.84)';
   ctx.fillRect(20, 0, 8, size);
   ctx.fillRect(size - 28, 0, 8, size);
 
-  ctx.fillStyle = 'rgba(244, 248, 255, 0.68)';
+  ctx.fillStyle = 'rgba(244, 248, 255, 0.74)';
   ctx.fillRect(size / 2 - 4, 24, 8, 190);
   ctx.fillRect(size / 2 - 4, 286, 8, 190);
 
@@ -170,80 +200,168 @@ function createWetExpresswayTextures(repeatY: number): {
   roughnessMap.repeat.set(1, repeatY);
   roughnessMap.anisotropy = 8;
 
-  return { map, roughnessMap };
+  const normalMap = heightfieldToNormalTexture(height, size, 0.75, 1, repeatY);
+
+  return { map, roughnessMap, normalMap };
 }
 
 /**
- * Generates illuminated multi-window Tokyo skyscraper facade texture for skyline towers.
+ * Generates an authentic illuminated green Japanese Shuto Expressway overhead highway sign.
  */
-function createSkylineWindowTexture(): {
-  map: THREE.CanvasTexture;
-  emissiveMap: THREE.CanvasTexture;
-} {
-  const w = 256;
-  const h = 512;
-  const cCanvas = document.createElement('canvas');
-  cCanvas.width = w;
-  cCanvas.height = h;
-  const ctx = cCanvas.getContext('2d')!;
+function createExpresswaySignTexture(
+  routeCode: string,
+  jpLine: string,
+  enLine: string,
+  subRight: string,
+  isEtc = false
+): THREE.CanvasTexture {
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
 
-  const eCanvas = document.createElement('canvas');
-  eCanvas.width = w;
-  eCanvas.height = h;
-  const eCtx = eCanvas.getContext('2d')!;
-
-  ctx.fillStyle = '#0c1220';
+  // Classic Shuto Expressway deep highway green (or ETC midnight purple)
+  ctx.fillStyle = isEtc ? '#24144a' : '#005e3a';
   ctx.fillRect(0, 0, w, h);
-  eCtx.fillStyle = '#000000';
-  eCtx.fillRect(0, 0, w, h);
 
-  const cols = 12;
-  const rows = 36;
-  const padX = 4;
-  const padY = 4;
-  const winW = w / cols - padX;
-  const winH = h / rows - padY;
+  // Subtle top floodlight gradient
+  const lightGrad = ctx.createLinearGradient(0, 0, 0, h);
+  lightGrad.addColorStop(0, 'rgba(255,255,255,0.16)');
+  lightGrad.addColorStop(1, 'rgba(0,0,0,0.22)');
+  ctx.fillStyle = lightGrad;
+  ctx.fillRect(0, 0, w, h);
 
-  for (let r = 1; r < rows - 1; r++) {
-    // Occasional dark mechanical service floors
-    if (r % 11 === 0) continue;
-    const floorLitBias = 0.25 + ((r * 17) % 10) * 0.04;
-    for (let c = 0; c < cols; c++) {
-      const hash = Math.sin(r * 127.1 + c * 311.7) * 43758.5453;
-      const rnd = hash - Math.floor(hash);
-      if (rnd < floorLitBias) {
-        const warm = rnd < floorLitBias * 0.58;
-        const col = warm ? '#ffd89c' : '#a8d4ff';
-        const px = c * (w / cols) + padX * 0.5;
-        const py = r * (h / rows) + padY * 0.5;
-        ctx.fillStyle = col;
-        ctx.fillRect(px, py, winW, winH);
-        eCtx.fillStyle = col;
-        eCtx.fillRect(px, py, winW, winH);
-      } else {
-        const px = c * (w / cols) + padX * 0.5;
-        const py = r * (h / rows) + padY * 0.5;
-        ctx.fillStyle = '#151e30';
-        ctx.fillRect(px, py, winW, winH);
-      }
-    }
+  // Crisp reflective white highway sign border
+  ctx.strokeStyle = '#f1f5f9';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(10, 10, w - 20, h - 20);
+
+  // Route shield badge (top-left)
+  ctx.fillStyle = isEtc ? '#7c3aed' : '#0284c7';
+  ctx.fillRect(28, 28, 86, 66);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(28, 28, 86, 66);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 40px "Outfit", "Inter", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(routeCode, 71, 63);
+
+  // Main Japanese highway destination
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '800 50px "Inter", "Yu Gothic", sans-serif';
+  ctx.fillText(jpLine, 134, 62);
+
+  // Secondary English subtitle
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '700 28px "Outfit", "Inter", sans-serif';
+  ctx.fillText(enLine, 134, 114);
+
+  // Right-side distance / exit badge
+  ctx.textAlign = 'right';
+  ctx.fillStyle = isEtc ? '#38bdf8' : '#fde047';
+  ctx.font = '800 32px "JetBrains Mono", monospace';
+  ctx.fillText(subRight, w - 32, 114);
+
+  // Bottom glowing lane arrows
+  ctx.fillStyle = '#f8fafc';
+  for (const ax of [128, 256, 384]) {
+    ctx.beginPath();
+    ctx.moveTo(ax, 218);
+    ctx.lineTo(ax - 22, 184);
+    ctx.lineTo(ax - 8, 184);
+    ctx.lineTo(ax - 8, 152);
+    ctx.lineTo(ax + 8, 152);
+    ctx.lineTo(ax + 8, 184);
+    ctx.lineTo(ax + 22, 184);
+    ctx.closePath();
+    ctx.fill();
   }
 
-  const map = new THREE.CanvasTexture(cCanvas);
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.colorSpace = THREE.SRGBColorSpace;
-
-  const emissiveMap = new THREE.CanvasTexture(eCanvas);
-  emissiveMap.wrapS = THREE.RepeatWrapping;
-  emissiveMap.wrapT = THREE.RepeatWrapping;
-  emissiveMap.colorSpace = THREE.SRGBColorSpace;
-
-  return { map, emissiveMap };
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
 }
 
 /**
- * Generates soft warm radial light pool projected onto wet asphalt beneath highway lamps.
+ * Generates vibrant glowing vertical/horizontal Tokyo midnight neon billboard textures.
+ */
+function createTokyoNeonSignTexture(
+  title: string,
+  subtitle: string,
+  bgHex: string,
+  glowHex: string,
+  accentHex: string,
+  vertical: boolean
+): THREE.CanvasTexture {
+  const w = vertical ? 192 : 512;
+  const h = vertical ? 512 : 192;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = bgHex;
+  ctx.fillRect(0, 0, w, h);
+
+  // Neon outer tube frame
+  ctx.save();
+  ctx.shadowColor = glowHex;
+  ctx.shadowBlur = 18;
+  ctx.strokeStyle = glowHex;
+  ctx.lineWidth = 8;
+  ctx.strokeRect(10, 10, w - 20, h - 20);
+  ctx.restore();
+
+  // Accent header strip
+  ctx.fillStyle = accentHex;
+  if (vertical) {
+    ctx.fillRect(22, 22, w - 44, 52);
+  } else {
+    ctx.fillRect(22, 22, 118, h - 44);
+  }
+
+  ctx.save();
+  ctx.shadowColor = glowHex;
+  ctx.shadowBlur = 16;
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  if (vertical) {
+    ctx.font = '800 24px "Outfit", sans-serif';
+    ctx.fillText(subtitle, w / 2, 48);
+
+    const chars = Array.from(title);
+    const step = (h - 120) / Math.max(1, chars.length);
+    ctx.font = `900 ${Math.min(72, Math.floor(step * 0.82))}px "Inter", "Yu Gothic", sans-serif`;
+    for (let i = 0; i < chars.length; i++) {
+      ctx.fillText(chars[i], w / 2, 108 + step * (i + 0.45));
+    }
+  } else {
+    ctx.font = '800 32px "Outfit", sans-serif';
+    ctx.fillText(subtitle, 81, h / 2);
+
+    ctx.font = '900 72px "Outfit", "Inter", sans-serif';
+    ctx.fillText(title, (w + 130) / 2, h / 2 + 4);
+  }
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Generates an anisotropic elongated golden-amber reflection streak projected onto
+ * wet expressway asphalt beneath overhead sodium highway lamps.
  */
 function createLightPoolTexture(): THREE.CanvasTexture {
   const size = 256;
@@ -253,13 +371,31 @@ function createLightPoolTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
   const half = size / 2;
 
-  const grad = ctx.createRadialGradient(half, half, 4, half, half, half);
-  grad.addColorStop(0.0, 'rgba(255, 212, 152, 0.55)');
-  grad.addColorStop(0.32, 'rgba(255, 192, 122, 0.28)');
-  grad.addColorStop(0.68, 'rgba(245, 168, 96, 0.09)');
-  grad.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = grad;
+  ctx.clearRect(0, 0, size, size);
+
+  // Broad warm ambient splash
+  const baseGrad = ctx.createRadialGradient(half, half, 4, half, half, half);
+  baseGrad.addColorStop(0.0, 'rgba(255, 210, 140, 0.42)');
+  baseGrad.addColorStop(0.38, 'rgba(255, 174, 92, 0.2)');
+  baseGrad.addColorStop(0.75, 'rgba(235, 138, 66, 0.06)');
+  baseGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, size, size);
+
+  // Crisp elongated wet-asphalt specular reflection streak along highway direction (Y)
+  ctx.save();
+  ctx.translate(half, half);
+  ctx.scale(0.32, 1.0);
+  const streak = ctx.createRadialGradient(0, 0, 2, 0, 0, half);
+  streak.addColorStop(0.0, 'rgba(255, 240, 200, 0.55)');
+  streak.addColorStop(0.28, 'rgba(255, 198, 120, 0.34)');
+  streak.addColorStop(0.72, 'rgba(245, 152, 74, 0.11)');
+  streak.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = streak;
+  ctx.beginPath();
+  ctx.arc(0, 0, half, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -424,6 +560,27 @@ export class DriveWorld {
   // 4 Persistent ribbon-mesh tire skidmarks / snow track ruts
   private skidRibbons: SkidRibbon[] = [];
   private skidMat!: THREE.ShaderMaterial;
+
+  // Dynamic Wangan night atmosphere uniforms & leapfrogging local lights
+  private wanganTimeUniform = { value: 0 };
+  private wanganLampPositions: THREE.Vector3[] = [];
+  private streetLampPool: THREE.PointLight[] = [];
+  private tailGlowLight: THREE.PointLight | null = null;
+  private tailGlowDecal: THREE.Mesh | null = null;
+  private tailGlowDecalMat: THREE.MeshBasicMaterial | null = null;
+
+  // Animated Wangan night city landmarks & parallel viaduct ambient traffic
+  private ferrisWheelRotor: THREE.Group | null = null;
+  private trafficBodyInst: THREE.InstancedMesh | null = null;
+  private trafficHeadInst: THREE.InstancedMesh | null = null;
+  private trafficTailInst: THREE.InstancedMesh | null = null;
+  private trafficAgents: Array<{
+    t: number;
+    speedT: number;
+    laneOffset: number;
+    direction: number;
+  }> = [];
+  private readonly trafficDummy = new THREE.Object3D();
 
   constructor() {
     // Map A: 1.15km Coastal Wangan Wet Expressway with smooth 3D elevation hills & banked sweeping corners!
@@ -665,18 +822,20 @@ export class DriveWorld {
   }
 
   private buildWanganExpressway() {
-    // 1. Twilight Coastal Sky Dome + Reflective Bay Water
-    const skyGeo = new THREE.SphereGeometry(940, 32, 24);
+    // 1. Deep Tokyo Midnight Sky Dome (City-Backlit Storm Clouds + Faint Stars) & Animated Tokyo Bay Water
+    const skyGeo = new THREE.SphereGeometry(940, 36, 28);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: {
-        topColor: { value: new THREE.Color(0x050814) },
-        midColor: { value: new THREE.Color(0x131e38) },
-        horizonColor: { value: new THREE.Color(0x523142) },
-        glowColor: { value: new THREE.Color(0xd2703d) },
+        uTime: this.wanganTimeUniform,
+        topColor: { value: new THREE.Color(0x02040d) },
+        midColor: { value: new THREE.Color(0x0a1329) },
+        horizonColor: { value: new THREE.Color(0x281833) },
+        glowColor: { value: new THREE.Color(0xd96b38) },
+        neonBounceColor: { value: new THREE.Color(0x3a6cc9) },
       },
-      vertexShader: `
+      vertexShader: /* glsl */ `
         varying vec3 vWorldPos;
         void main() {
           vec4 wp = modelMatrix * vec4(position, 1.0);
@@ -684,23 +843,75 @@ export class DriveWorld {
           gl_Position = projectionMatrix * viewMatrix * wp;
         }
       `,
-      fragmentShader: `
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
         uniform vec3 topColor;
         uniform vec3 midColor;
         uniform vec3 horizonColor;
         uniform vec3 glowColor;
+        uniform vec3 neonBounceColor;
         varying vec3 vWorldPos;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
+        float vnoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          float a = hash21(i);
+          float b = hash21(i + vec2(1.0, 0.0));
+          float c = hash21(i + vec2(0.0, 1.0));
+          float d = hash21(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        }
+
+        float fbm(vec2 p) {
+          float v = 0.0;
+          float amp = 0.5;
+          for (int i = 0; i < 3; i++) {
+            v += amp * vnoise(p);
+            p = p * 2.06 + vec2(13.7, 9.2);
+            amp *= 0.5;
+          }
+          return v;
+        }
+
         void main() {
           vec3 dir = vWorldPos / max(length(vWorldPos), 0.0001);
           float h = clamp(dir.y, 0.0, 1.0);
-          vec3 col = mix(horizonColor, midColor, smoothstep(0.0, 0.22, h));
+          vec3 col = mix(horizonColor, midColor, smoothstep(0.0, 0.24, h));
           col = mix(col, topColor, smoothstep(0.18, 0.72, h));
-          vec3 horiz = vec3(dir.x, 0.0, dir.z);
-          vec3 horizDir = horiz / max(length(horiz), 0.0001);
-          float sunAlign = max(0.0001, dot(horizDir, normalize(vec3(0.35, 0.0, 0.94))));
-          float sunsetGlow = pow(sunAlign, 5.0) * (1.0 - smoothstep(0.0, 0.26, h));
-          col = max(col + glowColor * sunsetGlow * 0.58, vec3(0.0));
-          gl_FragColor = vec4(col, 1.0);
+
+          // City light-pollution dome glow concentrated toward downtown Tokyo & Odaiba
+          vec3 horizVec = vec3(dir.x, 0.0, dir.z);
+          vec3 horizDir = horizVec / max(length(horizVec), 0.0001);
+          float cityWarm = pow(max(0.0001, dot(horizDir, normalize(vec3(0.32, 0.0, 0.94)))), 3.2);
+          float cityCyan = pow(max(0.0001, dot(horizDir, normalize(vec3(-0.76, 0.0, -0.65)))), 2.8);
+          float horizonBand = 1.0 - smoothstep(0.0, 0.34, h);
+          col += glowColor * cityWarm * horizonBand * 0.44;
+          col += neonBounceColor * cityCyan * horizonBand * 0.26;
+
+          // Drifting low nocturnal rain-clouds backlit from beneath by Tokyo's sodium & magenta glow
+          if (h > 0.015) {
+            vec2 cloudUv = dir.xz / (h + 0.19) * 1.45 + vec2(uTime * 0.012, uTime * 0.006);
+            float c1 = fbm(cloudUv);
+            float c2 = fbm(cloudUv * 2.1 - vec2(uTime * 0.018, 0.0));
+            float cloudMask = smoothstep(0.42, 0.78, c1 * 0.72 + c2 * 0.28) * smoothstep(0.02, 0.14, h) * (1.0 - smoothstep(0.55, 0.92, h));
+            vec3 cloudUnderlit = mix(vec3(0.09, 0.11, 0.20), glowColor * 0.42 + vec3(0.18, 0.08, 0.24), horizonBand * 0.75 + cityWarm * 0.25);
+            col = mix(col, cloudUnderlit, cloudMask * 0.68);
+
+            // Subtle high-altitude stars peeking between clouds
+            vec2 starCell = floor(dir.xz / (h + 0.25) * 190.0);
+            float starVal = hash21(starCell);
+            float starBright = smoothstep(0.9965, 0.9998, starVal) * (1.0 - cloudMask) * smoothstep(0.22, 0.62, h);
+            col += vec3(0.75, 0.86, 1.0) * starBright * 0.65;
+          }
+
+          gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
         }
       `,
     });
@@ -708,11 +919,77 @@ export class DriveWorld {
     sky.position.set(120, 0, 40);
     this.wanganGroup.add(sky);
 
-    const bayMat = new THREE.MeshStandardMaterial({
-      color: 0x070d1a,
-      metalness: 0.82,
-      roughness: 0.16,
-      envMapIntensity: 1.25,
+    // Animated Tokyo Bay Water with dual-scrolling wave ripples & shimmering skyline reflection pillars
+    const bayMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: this.wanganTimeUniform,
+        uFogColor: { value: new THREE.Color(0x080d1d) },
+        uFogDensity: { value: 0.00175 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vWorldPos;
+        varying float vFogDepth;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vec4 mvPos = viewMatrix * wp;
+          vFogDepth = -mvPos.z;
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        varying vec3 vWorldPos;
+        varying float vFogDepth;
+
+        void main() {
+          vec2 p = vWorldPos.xz;
+          // Multi-directional Tokyo Bay wavelets
+          float w1 = sin(p.x * 0.22 + p.y * 0.14 + uTime * 1.45) * cos(p.y * 0.19 - uTime * 1.1);
+          float w2 = sin(p.x * 0.58 - p.y * 0.41 - uTime * 2.15) * 0.5;
+          float w3 = cos(p.x * 1.35 + p.y * 1.15 + uTime * 3.1) * 0.25;
+          float nx = (cos(p.x * 0.22 + p.y * 0.14 + uTime * 1.45) * 0.08 + cos(p.x * 0.58 - p.y * 0.41 - uTime * 2.15) * 0.055 + w3 * 0.03);
+          float nz = (sin(p.y * 0.19 - uTime * 1.1) * 0.08 + sin(p.x * 0.58 - p.y * 0.41 - uTime * 2.15) * 0.055 + w1 * 0.03);
+          vec3 N = normalize(vec3(nx, 1.0, nz));
+
+          vec3 V = (cameraPosition - vWorldPos) / max(length(cameraPosition - vWorldPos), 0.0001);
+          vec3 R = reflect(-V, N);
+          float fresnel = 0.04 + 0.96 * pow(max(1.0 - clamp(dot(N, V), 0.0, 1.0), 0.0001), 4.2);
+
+          // Deep midnight water body + reflected nocturnal sky gradient
+          vec3 waterDeep = vec3(0.012, 0.022, 0.048);
+          vec3 skyRefl = mix(vec3(0.11, 0.09, 0.18), vec3(0.02, 0.04, 0.10), smoothstep(0.0, 0.42, max(R.y, 0.0)));
+
+          // Shimmering vertical neon/sodium city skyline light pillars dancing across the bay waves
+          float az = atan(R.z, R.x + 0.0001);
+          float pillar1 = pow(max(0.5 + 0.5 * sin(az * 24.0 + nx * 16.0), 0.0001), 10.0);
+          float pillar2 = pow(max(0.5 + 0.5 * sin(az * 39.0 - nz * 20.0 + 1.4), 0.0001), 14.0);
+          float pillar3 = pow(max(0.5 + 0.5 * cos(az * 17.0 + nx * 12.0 - 0.7), 0.0001), 8.0);
+          float horizonBand = smoothstep(-0.02, 0.04, R.y) * (1.0 - smoothstep(0.06, 0.34, R.y));
+          float shimmer = 0.65 + 0.35 * sin(p.x * 0.35 + p.y * 0.35 + uTime * 2.8 + w2 * 3.0);
+
+          vec3 cityShimmer =
+            vec3(1.55, 0.85, 0.36) * pillar1 * 0.52 +
+            vec3(0.28, 0.82, 1.35) * pillar2 * 0.42 +
+            vec3(1.15, 0.24, 0.62) * pillar3 * 0.28;
+
+          vec3 col = mix(waterDeep, skyRefl + cityShimmer * horizonBand * shimmer, fresnel);
+
+          // Subtle moonlight specular glints on wave crests
+          vec3 moonDir = normalize(vec3(0.32, 0.24, 0.91));
+          vec3 H = (moonDir + V) / max(length(moonDir + V), 0.0001);
+          float spec = pow(max(dot(N, H), 0.0001), 96.0);
+          col += vec3(0.65, 0.80, 1.0) * spec * 0.55;
+
+          // Match scene FogExp2 cleanly
+          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+          col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+          gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
+        }
+      `,
     });
     const bay = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400), bayMat);
     bay.rotation.x = -Math.PI / 2;
@@ -760,10 +1037,57 @@ export class DriveWorld {
     const wetRoadMat = new THREE.MeshStandardMaterial({
       map: roadTexSet.map,
       roughnessMap: roadTexSet.roughnessMap,
-      roughness: 0.92, // Driven by wet puddle roughnessMap (0.08 in puddles, 0.68 on damp asphalt)
+      normalMap: roadTexSet.normalMap,
+      normalScale: new THREE.Vector2(0.42, 0.42),
+      roughness: 0.9, // Driven by wet puddle roughnessMap (0.05 mirror puddles vs 0.64 damp asphalt)
       metalness: 0.16,
-      envMapIntensity: 1.45,
+      envMapIntensity: 1.32,
     });
+    // Inject animated raindrop concentric ripple rings strictly inside smooth wet puddles!
+    wetRoadMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.wanganTimeUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>\nvarying vec3 vWetWorldPos;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>\nvWetWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform float uTime;
+          varying vec3 vWetWorldPos;
+          vec2 puddleRippleGrad(vec2 wp, float t, float scale) {
+            vec2 g = wp * scale;
+            vec2 cell = floor(g);
+            vec2 f = fract(g) - 0.5;
+            float rnd = fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453);
+            vec2 center = vec2(rnd - 0.5, fract(rnd * 17.3) - 0.5) * 0.45;
+            vec2 d = f - center;
+            float dist = length(d);
+            float phase = fract(t * 0.85 + rnd);
+            float radius = phase * 0.44;
+            float diff = (dist - radius) * 26.0;
+            float ring = exp(-(diff * diff)) * (1.0 - phase) * sin((dist - radius) * 42.0);
+            vec2 dir = d / max(dist, 0.001);
+            return dir * ring;
+          }`
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+          float puddleMask = smoothstep(0.42, 0.14, roughnessFactor);
+          if (puddleMask > 0.01) {
+            vec2 rip = puddleRippleGrad(vWetWorldPos.xz, uTime, 0.72) + puddleRippleGrad(vWetWorldPos.xz + 4.3, uTime * 1.18 + 0.37, 1.15) * 0.7;
+            vec3 ripView = (viewMatrix * vec4(rip.x, 0.0, rip.y, 0.0)).xyz;
+            normal = normalize(normal + ripView * (0.085 * puddleMask));
+          }`
+        );
+    };
     const roadMesh = new THREE.Mesh(
       buildBankedRibbon(-this.roadHalfWidth, this.roadHalfWidth, 0, 0),
       wetRoadMat
@@ -771,21 +1095,21 @@ export class DriveWorld {
     roadMesh.receiveShadow = true;
     this.wanganGroup.add(roadMesh);
 
-    // Concrete elevated expressway side fascia aprons (grounds the 3D hills visually above Tokyo Bay!)
+    // Elevated precast concrete box-girder side fascia (1.55m deep deck beam — exposes glowing bay water below!)
     const viaductMat = new THREE.MeshStandardMaterial({
-      color: 0x1a1e28,
+      color: 0x1b202b,
       roughness: 0.82,
-      metalness: 0.1,
+      metalness: 0.12,
       side: THREE.DoubleSide,
     });
-    const buildViaductSkirt = (sideLat: number) => {
+    const buildViaductFascia = (sideLat: number) => {
       const positions: number[] = [];
       const indices: number[] = [];
       for (let i = 0; i <= N; i++) {
         const s = this.trackSamples[i % N];
         const p = s.point.clone().addScaledVector(s.rightXZ, sideLat);
-        const topY = this.computeWanganBankedY(s, sideLat) + 0.05;
-        positions.push(p.x, topY, p.z, p.x, -2.6, p.z);
+        const topY = this.computeWanganBankedY(s, sideLat) + 0.06;
+        positions.push(p.x, topY, p.z, p.x, topY - 1.55, p.z);
       }
       for (let i = 0; i < N; i++) {
         const a = i * 2;
@@ -797,10 +1121,100 @@ export class DriveWorld {
       geo.computeVertexNormals();
       return new THREE.Mesh(geo, viaductMat);
     };
-    this.wanganGroup.add(
-      buildViaductSkirt(-(this.roadHalfWidth + 1.4)),
-      buildViaductSkirt(this.roadHalfWidth + 1.4)
+    const deckUnderside = new THREE.Mesh(
+      buildBankedRibbon(-(this.roadHalfWidth + 1.4), this.roadHalfWidth + 1.4, -1.5, -1.5),
+      viaductMat
     );
+    this.wanganGroup.add(
+      buildViaductFascia(-(this.roadHalfWidth + 1.4)),
+      buildViaductFascia(this.roadHalfWidth + 1.4),
+      deckUnderside
+    );
+
+    // Sculptural Reinforced Concrete Viaduct T-Piers rising cleanly out of Tokyo Bay water!
+    const pierStep = 10;
+    const pierCount = Math.floor(N / pierStep);
+    const pierShaftInst = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(1.15, 1.38, 1, 10),
+      viaductMat,
+      pierCount
+    );
+    const pierCapInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(this.roadHalfWidth * 1.95, 1.25, 2.2),
+      viaductMat,
+      pierCount
+    );
+    const pierDummy = new THREE.Object3D();
+    let pierIdx = 0;
+    for (let i = 0; i < N && pierIdx < pierCount; i += pierStep) {
+      const s = this.trackSamples[i];
+      const yaw = Math.atan2(s.tangentXZ.x, s.tangentXZ.z);
+      const deckBottomY = s.point.y - 1.5;
+      const shaftH = Math.max(1.2, deckBottomY - -2.8);
+      pierDummy.position.set(s.point.x, -2.8 + shaftH * 0.5, s.point.z);
+      pierDummy.rotation.set(0, yaw, 0);
+      pierDummy.scale.set(1, shaftH, 1);
+      pierDummy.updateMatrix();
+      pierShaftInst.setMatrixAt(pierIdx, pierDummy.matrix);
+
+      pierDummy.position.set(s.point.x, deckBottomY - 0.55, s.point.z);
+      pierDummy.scale.set(1, 1, 1);
+      pierDummy.updateMatrix();
+      pierCapInst.setMatrixAt(pierIdx, pierDummy.matrix);
+      pierIdx++;
+    }
+    this.wanganGroup.add(pierShaftInst, pierCapInst);
+
+    // Semi-Translucent Expressway Acoustic Sound Barriers along urban stretches for crisp foreground speed parallax
+    const soundWallMat = new THREE.MeshPhysicalMaterial({
+      color: 0x3b6696,
+      roughness: 0.16,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.34,
+      clearcoat: 0.85,
+      side: THREE.DoubleSide,
+    });
+    const barrierOffsetEarly = this.roadHalfWidth + 1.25;
+    const soundWallSegs: number[] = [];
+    for (let i = 0; i < N; i++) {
+      // Place acoustic sound barriers along the start/west straight & eastern urban flank
+      if ((i >= 325 || i <= 52) || (i >= 155 && i <= 225)) {
+        soundWallSegs.push(i);
+      }
+    }
+    const wallPanelInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.08, 2.35, 3.35),
+      soundWallMat,
+      soundWallSegs.length
+    );
+    const wallFrameMat = new THREE.MeshStandardMaterial({
+      color: 0x252d3c,
+      metalness: 0.72,
+      roughness: 0.35,
+    });
+    const wallPostInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.14, 2.55, 0.14),
+      wallFrameMat,
+      soundWallSegs.length
+    );
+    for (let k = 0; k < soundWallSegs.length; k++) {
+      const i = soundWallSegs[k];
+      const s = this.trackSamples[i];
+      const yaw = Math.atan2(s.tangentXZ.x, s.tangentXZ.z);
+      // Always place acoustic sound barriers on the outer (+rightXZ) edge so the Odaiba bay view stays open inside!
+      const side = 1;
+      const lat = side * (barrierOffsetEarly + 0.32);
+      const pos = s.point.clone().addScaledVector(s.rightXZ, lat);
+      const y = this.computeWanganBankedY(s, lat);
+      pierDummy.position.set(pos.x, y + 1.78, pos.z);
+      pierDummy.rotation.set(0, yaw, 0);
+      pierDummy.scale.set(1, 1, 1);
+      pierDummy.updateMatrix();
+      wallPanelInst.setMatrixAt(k, pierDummy.matrix);
+      wallPostInst.setMatrixAt(k, pierDummy.matrix);
+    }
+    this.wanganGroup.add(wallPanelInst, wallPostInst);
 
     // Raised Wedged Motorsport Rumble-Strip Kerbs (physically matched in sampleSurface!)
     const kerbCanvas = document.createElement('canvas');
@@ -918,7 +1332,7 @@ export class DriveWorld {
     const poolMat = new THREE.MeshBasicMaterial({
       map: poolTex,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.36,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       polygonOffset: true,
@@ -947,9 +1361,50 @@ export class DriveWorld {
       railGlowMat,
       lampPairs * 2
     );
-    const poolGeo = new THREE.PlaneGeometry(10.5, 11.5);
+    const poolGeo = new THREE.PlaneGeometry(8.5, 19.5);
     poolGeo.rotateX(-Math.PI / 2);
     const poolInst = new THREE.InstancedMesh(poolGeo, poolMat, lampPairs * 2);
+
+    // Volumetric golden mist cones hanging beneath every overhead expressway lamp (1 instanced draw call!)
+    const coneHeight = 7.1;
+    const lampConeGeo = new THREE.CylinderGeometry(0.42, 4.4, coneHeight, 16, 1, true);
+    const lampConeMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      vertexShader: /* glsl */ `
+        varying float vT;
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        void main() {
+          vT = clamp(0.5 - position.y / ${coneHeight.toFixed(1)}, 0.0, 1.0);
+          vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          vec4 mvPos = viewMatrix * worldPos;
+          mat3 instNorm = mat3(viewMatrix * modelMatrix * instanceMatrix);
+          vNormalView = normalize(instNorm * normal);
+          vViewDir = normalize(-mvPos.xyz);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying float vT;
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
+        void main() {
+          vec3 nV = vNormalView / max(length(vNormalView), 0.0001);
+          vec3 vD = vViewDir / max(length(vViewDir), 0.0001);
+          float ndotv = clamp(abs(dot(nV, vD)), 0.0001, 1.0);
+          float softEdge = pow(ndotv, 1.85);
+          float vertFade = smoothstep(0.0, 0.14, vT) * pow(max(1.0 - vT, 0.0001), 1.9);
+          float alpha = clamp(softEdge * vertFade * 0.16, 0.0, 1.0);
+          gl_FragColor = vec4(vec3(1.0, 0.72, 0.38) * alpha, alpha);
+        }
+      `,
+    });
+    const coneInst = new THREE.InstancedMesh(lampConeGeo, lampConeMat, lampPairs * 2);
+
+    this.wanganLampPositions = [];
 
     let lIdx = 0;
     for (let i = 0; i < N && lIdx < lampPairs * 2; i += poleStep) {
@@ -963,6 +1418,7 @@ export class DriveWorld {
 
         dummy.position.set(basePos.x, baseY + 3.8, basePos.z);
         dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         poleInst.setMatrixAt(lIdx, dummy.matrix);
 
@@ -978,13 +1434,23 @@ export class DriveWorld {
         dummy.updateMatrix();
         headInst.setMatrixAt(lIdx, dummy.matrix);
 
+        // Save lamp world position for leapfrogging real overhead sodium PointLights!
+        this.wanganLampPositions.push(new THREE.Vector3(lampPos.x, baseY + 7.15, lampPos.z));
+
+        // Volumetric mist cone under the lamp head
+        dummy.position.set(lampPos.x, baseY + 7.4 - coneHeight * 0.5, lampPos.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        coneInst.setMatrixAt(lIdx, dummy.matrix);
+
         const refLat = side * (barrierOffset - 0.04);
         const refPos = s.point.clone().addScaledVector(s.rightXZ, refLat);
         dummy.position.set(refPos.x, this.computeWanganBankedY(s, refLat) + 0.66, refPos.z);
+        dummy.rotation.set(0, yaw, 0);
         dummy.updateMatrix();
         refInst.setMatrixAt(lIdx, dummy.matrix);
 
-        // Projected warm golden light pool hugging the exact banked wet asphalt surface!
+        // Projected elongated golden reflection streak hugging the banked wet asphalt!
         const poolLat = side * (this.roadHalfWidth - 3.6);
         const poolPos = s.point.clone().addScaledVector(s.rightXZ, poolLat);
         const poolY = this.computeWanganBankedY(s, poolLat) + 0.035;
@@ -997,92 +1463,785 @@ export class DriveWorld {
         lIdx++;
       }
     }
-    this.wanganGroup.add(poleInst, armInst, headInst, refInst, poolInst);
+    this.wanganGroup.add(poleInst, armInst, headInst, refInst, poolInst, coneInst);
 
-    // 5. Overhead Expressway Telemetry Gantries
-    const gantryIndices = [0, 120, 240];
+    // 4b. Leapfrogging Local Overhead Sodium PointLight Pool (casts sweeping highlights across the car!)
+    this.streetLampPool = [];
+    for (let k = 0; k < 4; k++) {
+      const pl = new THREE.PointLight(0xffb463, 0, 38, 1.55);
+      pl.castShadow = false;
+      this.wanganGroup.add(pl);
+      this.streetLampPool.push(pl);
+    }
+
+    // 4c. Rear Crimson Taillight Wet-Asphalt Glow Reflection (brightens dramatically on braking!)
+    this.tailGlowLight = new THREE.PointLight(0xff1e28, 0, 12, 1.8);
+    this.tailGlowLight.castShadow = false;
+    this.wanganGroup.add(this.tailGlowLight);
+
+    const tailGlowCanvas = document.createElement('canvas');
+    tailGlowCanvas.width = 128;
+    tailGlowCanvas.height = 128;
+    const tCtx = tailGlowCanvas.getContext('2d')!;
+    const tGrad = tCtx.createRadialGradient(64, 64, 2, 64, 64, 64);
+    tGrad.addColorStop(0.0, 'rgba(255, 28, 38, 0.72)');
+    tGrad.addColorStop(0.42, 'rgba(220, 16, 28, 0.28)');
+    tGrad.addColorStop(1.0, 'rgba(180, 0, 12, 0.0)');
+    tCtx.fillStyle = tGrad;
+    tCtx.fillRect(0, 0, 128, 128);
+    const tailGlowTex = new THREE.CanvasTexture(tailGlowCanvas);
+    tailGlowTex.colorSpace = THREE.SRGBColorSpace;
+
+    this.tailGlowDecalMat = new THREE.MeshBasicMaterial({
+      map: tailGlowTex,
+      transparent: true,
+      opacity: 0.45,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+    });
+    const tailDecalGeo = new THREE.PlaneGeometry(3.8, 5.8);
+    tailDecalGeo.rotateX(-Math.PI / 2);
+    this.tailGlowDecal = new THREE.Mesh(tailDecalGeo, this.tailGlowDecalMat);
+    this.wanganGroup.add(this.tailGlowDecal);
+
+    // 5. Overhead Shuto Expressway Telemetry & Illuminated Japanese Highway Sign Gantries
+    const gantrySpecs: Array<{
+      index: number;
+      route: string;
+      jp: string;
+      en: string;
+      sub: string;
+      isEtc?: boolean;
+    }> = [
+      { index: 0, route: 'ETC', jp: '湾岸線 本線料金所', en: 'WANGAN EXPRESSWAY · START', sub: 'OPEN', isEtc: true },
+      { index: 58, route: 'B', jp: 'お台場・レインボー橋', en: 'ODAIBA / RAINBOW BRIDGE', sub: '600m' },
+      { index: 120, route: 'C1', jp: '芝浦・銀座・都心環状', en: 'SHIBAURA / GINZA · S1', sub: '1.2km' },
+      { index: 185, route: 'B', jp: '辰巳PA・有明JCT', en: 'TATSUMI PA / ARIAKE', sub: '800m' },
+      { index: 240, route: 'B', jp: '羽田空港・大黒PA', en: 'HANEDA / DAIKOKU · S2', sub: '2.0km' },
+      { index: 305, route: 'B', jp: '東京湾岸・品川', en: 'TOKYO BAY / SHINAGAWA', sub: '400m' },
+    ];
     const gantryMat = new THREE.MeshStandardMaterial({
       color: 0x1a1e27,
       metalness: 0.72,
       roughness: 0.28,
     });
-    const gantryStripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.75, 1.9, 2.15) });
-    for (const gi of gantryIndices) {
-      const s = this.trackSamples[gi];
+    const gantryStripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.75, 1.9, 2.2) });
+    const etcPurpleMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 0.72, 2.6) });
+    const etcGreenMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 2.35, 1.15) });
+
+    for (const gs of gantrySpecs) {
+      const s = this.trackSamples[gs.index];
       const yaw = Math.atan2(s.tangentXZ.x, s.tangentXZ.z);
       const gantry = new THREE.Group();
       gantry.position.copy(s.point);
       gantry.rotation.y = yaw;
 
       const span = (barrierOffset + 1.2) * 2;
-      const beam = new THREE.Mesh(new THREE.BoxGeometry(span, 0.68, 0.62), gantryMat);
-      beam.position.set(0, 7.2, 0);
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(span, 0.72, 0.66), gantryMat);
+      beam.position.set(0, 7.3, 0);
       gantry.add(beam);
 
-      const ledStrip = new THREE.Mesh(new THREE.BoxGeometry(span - 3.0, 0.08, 0.68), gantryStripMat);
-      ledStrip.position.set(0, 6.95, 0);
+      const topTruss = new THREE.Mesh(new THREE.BoxGeometry(span, 0.22, 0.44), gantryMat);
+      topTruss.position.set(0, 8.35, 0);
+      gantry.add(topTruss);
+
+      const ledStrip = new THREE.Mesh(
+        new THREE.BoxGeometry(span - 3.0, 0.08, 0.72),
+        gs.isEtc ? etcPurpleMat : gantryStripMat
+      );
+      ledStrip.position.set(0, 6.92, 0);
       gantry.add(ledStrip);
 
+      // Authentic illuminated Shuto Expressway overhead destination sign board facing oncoming drivers (-Z local)
+      const signTex = createExpresswaySignTexture(gs.route, gs.jp, gs.en, gs.sub, gs.isEtc);
+      const signMat = new THREE.MeshBasicMaterial({
+        map: signTex,
+        color: new THREE.Color(1.22, 1.22, 1.22), // Subtle HDR glow for night bloom
+      });
+      const signBoard = new THREE.Mesh(new THREE.PlaneGeometry(8.8, 3.6), signMat);
+      signBoard.rotation.y = Math.PI;
+      signBoard.position.set(0, 8.65, -0.38);
+      gantry.add(signBoard);
+
+      const signBacking = new THREE.Mesh(new THREE.BoxGeometry(9.0, 3.8, 0.14), gantryMat);
+      signBacking.position.set(0, 8.65, -0.28);
+      gantry.add(signBacking);
+
+      if (gs.isEtc) {
+        // Glowing ETC green lane-open indicator lamps over both lanes
+        for (const lx of [-4.6, 4.6]) {
+          const laneInd = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.24, 0.3), etcGreenMat);
+          laneInd.position.set(lx, 6.72, -0.35);
+          gantry.add(laneInd);
+        }
+      }
+
       for (const side of [-1, 1]) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.55, 7.6, 0.55), gantryMat);
-        leg.position.set(side * (barrierOffset + 1.2), 3.6, 0);
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.58, 8.2, 0.58), gantryMat);
+        leg.position.set(side * (barrierOffset + 1.2), 3.9, 0);
         gantry.add(leg);
       }
       this.wanganGroup.add(gantry);
     }
 
-    // 6. Detailed Illuminated Multi-Window Tokyo Bay Skyline Towers
-    const winTex = createSkylineWindowTexture();
-    const towerMat = new THREE.MeshStandardMaterial({
-      map: winTex.map,
-      emissiveMap: winTex.emissiveMap,
-      emissive: new THREE.Color(1.1, 1.05, 1.0),
-      emissiveIntensity: 1.25,
-      roughness: 0.45,
+    // Helper: fast minimum distance squared from any (x, z) to the Wangan track centerline
+    const minDistSqToTrack = (x: number, z: number): number => {
+      let best = Infinity;
+      for (let i = 0; i < N; i += 2) {
+        const p = this.trackSamples[i].point;
+        const dx = x - p.x;
+        const dz = z - p.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < best) best = dSq;
+      }
+      return best;
+    };
+
+    // 6. Multi-Layered Tokyo Night City (World-Space Metric Window Shader — Zero Stretching!)
+    const buildingShaderMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: this.wanganTimeUniform,
+        uFogColor: { value: new THREE.Color(0x080d1d) },
+        uFogDensity: { value: 0.00175 },
+      },
+      vertexShader: /* glsl */ `
+        attribute vec4 aBuildingSeed;
+        varying vec3 vWorldPos;
+        varying vec3 vLocalNorm;
+        varying vec2 vMetricWall;
+        varying float vHeightFrac;
+        varying float vFogDepth;
+        varying vec4 vSeed;
+
+        void main() {
+          vSeed = aBuildingSeed;
+          vLocalNorm = normal;
+
+          // Extract true metric instance scale along local X, Y, Z axes so windows stay real-world meters!
+          float sx = length(vec3(instanceMatrix[0].xyz));
+          float sy = length(vec3(instanceMatrix[1].xyz));
+          float sz = length(vec3(instanceMatrix[2].xyz));
+
+          float wallU = abs(normal.x) > 0.5 ? (position.z + 0.5) * sz : (position.x + 0.5) * sx;
+          float wallV = (position.y + 0.5) * sy;
+          vMetricWall = vec2(wallU, wallV);
+          vHeightFrac = position.y + 0.5;
+
+          vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vec4 mvPos = viewMatrix * wp;
+          vFogDepth = -mvPos.z;
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        varying vec3 vWorldPos;
+        varying vec3 vLocalNorm;
+        varying vec2 vMetricWall;
+        varying float vHeightFrac;
+        varying float vFogDepth;
+        varying vec4 vSeed;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.5);
+          return fract(p.x * p.y);
+        }
+
+        void main() {
+          // Dark nocturnal concrete & curtain-wall facade base
+          vec3 wallBase = mix(vec3(0.025, 0.036, 0.068), vec3(0.05, 0.064, 0.105), vSeed.x);
+          vec3 col = wallBase;
+
+          if (abs(vLocalNorm.y) > 0.5) {
+            // Rooftop deck: dark gravel/metal with subtle moonlight sheen
+            col = vec3(0.02, 0.028, 0.052);
+          } else {
+            // Real-world metric architectural window grid (floor ~3.6m, bay ~2.7m)
+            float floorH = 3.2 + vSeed.z * 1.1;
+            float bayW = 2.3 + fract(vSeed.x * 7.3) * 1.2;
+            vec2 grid = vec2(vMetricWall.x / bayW, vMetricWall.y / floorH);
+            vec2 cell = floor(grid);
+            vec2 f = fract(grid);
+
+            // Style mix: office curtain-wall horizontal bands vs residential grid
+            float isRibbonOffice = step(0.55, vSeed.x);
+            float padX = mix(0.18, 0.06, isRibbonOffice);
+            float padY = mix(0.22, 0.28, isRibbonOffice);
+            float inWindow = step(padX, f.x) * step(f.x, 1.0 - padX) * step(padY, f.y) * step(f.y, 1.0 - padY);
+
+            // Periodic dark mechanical service floors every ~13 stories
+            float isMechFloor = step(0.92, fract((cell.y + floor(vSeed.y * 10.0)) / 13.0));
+
+            // Deterministic per-room occupancy + slight vertical distribution (busier lower/mid floors)
+            float roomRnd = hash21(cell + vec2(vSeed.x * 53.0, vSeed.y * 91.0));
+            float floorBand = hash21(vec2(cell.y, vSeed.z * 41.0));
+            float litThreshold = (0.24 + vSeed.z * 0.28) * (0.65 + 0.55 * floorBand) * (1.15 - vHeightFrac * 0.38);
+
+            // Brighter warm retail lobby glow near ground floors
+            float isLobby = 1.0 - smoothstep(4.0, 12.0, vMetricWall.y);
+            float isLit = step(roomRnd, litThreshold + isLobby * 0.36) * (1.0 - isMechFloor);
+
+            // Warm tungsten vs cool Tokyo office fluorescent color temperature (crisp, non-bloomed rooms!)
+            float warmPick = hash21(cell * 1.7 + vSeed.w * 19.0);
+            vec3 warmCol = vec3(1.18, 0.84, 0.48);
+            vec3 coolCol = vec3(0.52, 0.86, 1.24);
+            vec3 officeWhite = vec3(0.95, 1.04, 1.16);
+            vec3 winCol = mix(coolCol, warmCol, step(warmPick, vSeed.y));
+            winCol = mix(winCol, officeWhite, isRibbonOffice * 0.45);
+
+            // Subtle vertical interior ceiling-to-floor blind gradient inside each lit window
+            float interiorDepth = 0.65 + 0.35 * smoothstep(0.2, 0.85, f.y);
+            // Subtle glossy dark glass reflection on unlit windows
+            vec3 unlitGlass = mix(vec3(0.032, 0.052, 0.098), vec3(0.068, 0.092, 0.155), vHeightFrac * 0.7);
+
+            vec3 paneCol = mix(unlitGlass, winCol * interiorDepth, isLit);
+            col = mix(wallBase, paneCol, inWindow);
+
+            // Rooftop glowing Tokyo neon architectural crown strip on select skyscrapers!
+            if (vSeed.w > 0.42 && vHeightFrac > 0.968 && vHeightFrac < 0.994) {
+              vec3 crownCol = vSeed.w > 0.8
+                ? vec3(0.25, 1.55, 2.25)   // Electric Cyan
+                : vSeed.w > 0.62
+                  ? vec3(2.15, 0.38, 1.15) // Neon Magenta
+                  : vec3(2.1, 1.15, 0.38); // Warm Amber
+              col = crownCol;
+            }
+          }
+
+          // Match scene FogExp2 cleanly
+          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+          col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+
+    interface BuildingRec {
+      x: number;
+      z: number;
+      w: number;
+      h: number;
+      d: number;
+      rotY: number;
+      seed: [number, number, number, number];
+      hasSpire: boolean;
+      hasNeon: boolean;
+    }
+
+    const buildings: BuildingRec[] = [];
+    let bSeed = 42069;
+    const bRand = () => {
+      bSeed = (bSeed * 1664525 + 1013904223) >>> 0;
+      return bSeed / 4294967296;
+    };
+
+    // Tier A: Midground Tokyo Urban Canyon Blocks (flanking expressway 38–215m away for dramatic speed parallax!)
+    for (let i = 0; i < 240 && buildings.length < 108; i++) {
+      const sample = this.trackSamples[(i * 7) % N];
+      // Cluster heavily on the outer (+rightXZ) city side, with sparse Odaiba waterfront towers inside
+      const outerSide = i % 5 !== 0 ? 1 : -1;
+      const distLat = outerSide > 0 ? 38 + bRand() * 145 : 46 + bRand() * 68;
+      const bx = sample.point.x + sample.rightXZ.x * outerSide * distLat + (bRand() - 0.5) * 28;
+      const bz = sample.point.z + sample.rightXZ.z * outerSide * distLat + (bRand() - 0.5) * 28;
+
+      // Keep clear of the track deck + parallel traffic lane (min 34m clearance) and Odaiba Ferris wheel center
+      if (minDistSqToTrack(bx, bz) < 34 * 34) continue;
+      if (Math.hypot(bx - 128, bz - 38) < 62) continue;
+
+      const w = 13 + bRand() * 20;
+      const d = 13 + bRand() * 20;
+      const h = outerSide > 0 ? 28 + bRand() * 98 : 24 + bRand() * 62;
+      const yaw = Math.atan2(sample.tangentXZ.x, sample.tangentXZ.z) + (bRand() > 0.5 ? 0 : Math.PI * 0.5);
+      buildings.push({
+        x: bx,
+        z: bz,
+        w,
+        h,
+        d,
+        rotY: yaw,
+        seed: [bRand(), 0.25 + bRand() * 0.65, bRand(), bRand()],
+        hasSpire: h > 78,
+        hasNeon: distLat < 92 && outerSide > 0,
+      });
+
+      // Add architectural stepped upper setback tier on 55% of midground towers for rich silhouettes!
+      if (bRand() < 0.55) {
+        const subH = 10 + bRand() * 26;
+        buildings.push({
+          x: bx,
+          z: bz,
+          w: w * (0.58 + bRand() * 0.16),
+          h: h + subH,
+          d: d * (0.58 + bRand() * 0.16),
+          rotY: yaw,
+          seed: [bRand(), 0.3 + bRand() * 0.55, bRand(), bRand()],
+          hasSpire: false,
+          hasNeon: false,
+        });
+      }
+    }
+
+    // Tier B: Distant Tokyo Bay High-Rise Skyline Ring (88 towers, 340–620m radius)
+    const distantCount = 88;
+    for (let i = 0; i < distantCount; i++) {
+      const angle = (i / distantCount) * Math.PI * 2;
+      // Leave an open bay corridor around the northern Rainbow Bridge vista
+      const radius = 360 + bRand() * 235;
+      const bx = 130 + Math.cos(angle) * radius;
+      const bz = 40 + Math.sin(angle) * radius;
+      if (minDistSqToTrack(bx, bz) < 42 * 42) continue;
+
+      const w = 18 + bRand() * 28;
+      const d = 18 + bRand() * 26;
+      const h = 55 + bRand() * 145;
+      buildings.push({
+        x: bx,
+        z: bz,
+        w,
+        h,
+        d,
+        rotY: (i * 0.42) % Math.PI,
+        seed: [bRand(), 0.25 + bRand() * 0.65, bRand(), bRand()],
+        hasSpire: h > 110,
+        hasNeon: false,
+      });
+    }
+
+    const totalBuildings = buildings.length;
+    const buildingGeo = new THREE.BoxGeometry(1, 1, 1);
+    const seedArray = new Float32Array(totalBuildings * 4);
+    for (let i = 0; i < totalBuildings; i++) {
+      const sd = buildings[i].seed;
+      seedArray[i * 4] = sd[0];
+      seedArray[i * 4 + 1] = sd[1];
+      seedArray[i * 4 + 2] = sd[2];
+      seedArray[i * 4 + 3] = sd[3];
+    }
+    buildingGeo.setAttribute('aBuildingSeed', new THREE.InstancedBufferAttribute(seedArray, 4));
+
+    const towersInst = new THREE.InstancedMesh(buildingGeo, buildingShaderMat, totalBuildings);
+    const spireBuildings = buildings.filter((b) => b.hasSpire);
+    const aviationRedMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 0.22, 0.2) });
+    const spiresInst = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.18, 0.45, 1, 6),
+      poleMat,
+      Math.max(1, spireBuildings.length)
+    );
+    const beaconsInst = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(0.95, 8, 8),
+      aviationRedMat,
+      Math.max(1, spireBuildings.length)
+    );
+
+    let spIdx = 0;
+    for (let i = 0; i < totalBuildings; i++) {
+      const b = buildings[i];
+      dummy.position.set(b.x, b.h * 0.5 - 2.5, b.z);
+      dummy.scale.set(b.w, b.h, b.d);
+      dummy.rotation.set(0, b.rotY, 0);
+      dummy.updateMatrix();
+      towersInst.setMatrixAt(i, dummy.matrix);
+
+      if (b.hasSpire && spIdx < spireBuildings.length) {
+        const spireH = 12 + (i % 20);
+        dummy.position.set(b.x, b.h - 2.5 + spireH * 0.5, b.z);
+        dummy.scale.set(1, spireH, 1);
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        spiresInst.setMatrixAt(spIdx, dummy.matrix);
+
+        dummy.position.set(b.x, b.h - 2.5 + spireH, b.z);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        beaconsInst.setMatrixAt(spIdx, dummy.matrix);
+        spIdx++;
+      }
+    }
+    this.wanganGroup.add(towersInst, spiresInst, beaconsInst);
+
+    // 6b. Glowing Vertical & Horizontal Tokyo Midnight Neon Signboards on Midground Towers!
+    const neonTemplates = [
+      { title: '東京湾岸', sub: 'WANGAN', bg: '#090d24', glow: '#38bdf8', accent: '#0284c7', vert: true },
+      { title: '深夜特急', sub: 'MIDNIGHT', bg: '#1e061d', glow: '#f472b6', accent: '#db2777', vert: true },
+      { title: '首都高速', sub: 'SHUTO', bg: '#1c0f05', glow: '#fb923c', accent: '#ea580c', vert: true },
+      { title: '秋葉原', sub: 'AKIBA', bg: '#051c20', glow: '#2dd4bf', accent: '#0d9488', vert: true },
+      { title: 'RACING', sub: 'JP', bg: '#1e050a', glow: '#fb7185', accent: '#e11d48', vert: false },
+      { title: 'TURBO', sub: 'GT', bg: '#07142a', glow: '#60a5fa', accent: '#2563eb', vert: false },
+    ];
+    const neonMats = neonTemplates.map((tpl) => {
+      const tex = createTokyoNeonSignTexture(tpl.title, tpl.sub, tpl.bg, tpl.glow, tpl.accent, tpl.vert);
+      return new THREE.MeshBasicMaterial({
+        map: tex,
+        color: new THREE.Color(1.48, 1.48, 1.48), // HDR boost so UnrealBloom creates lush rainy neon halos!
+        side: THREE.DoubleSide,
+      });
+    });
+
+    const vertSignGeo = new THREE.PlaneGeometry(4.6, 15.5);
+    const horizSignGeo = new THREE.PlaneGeometry(14.5, 5.2);
+    let neonPlaced = 0;
+    for (let i = 0; i < buildings.length && neonPlaced < 36; i++) {
+      const b = buildings[i];
+      if (!b.hasNeon || b.h < 28) continue;
+      const tplIdx = neonPlaced % neonTemplates.length;
+      const isVert = neonTemplates[tplIdx].vert;
+      const signMesh = new THREE.Mesh(isVert ? vertSignGeo : horizSignGeo, neonMats[tplIdx]);
+
+      // Orient signboard cleanly toward the expressway center so passing drivers see crisp glowing typography
+      const toCenterAngle = Math.atan2(130 - b.x, 40 - b.z);
+      const offsetDist = Math.max(b.w, b.d) * 0.56 + 0.8;
+      signMesh.position.set(
+        b.x + Math.sin(toCenterAngle) * offsetDist,
+        Math.min(b.h - 10, 14 + (neonPlaced % 4) * 8),
+        b.z + Math.cos(toCenterAngle) * offsetDist
+      );
+      signMesh.rotation.y = toCenterAngle;
+      this.wanganGroup.add(signMesh);
+      neonPlaced++;
+    }
+
+    // 7. Iconic Tokyo Bay Landmarks (Tokyo Tower, Rainbow Bridge, Rotating Odaiba Ferris Wheel & Port Cranes!)
+    this.buildWanganLandmarks();
+
+    // 8. Parallel Lower Viaduct Deck + Animated Midnight Expressway Traffic Light Streams!
+    this.buildParallelTrafficDeck(viaductMat, barrierOffset);
+  }
+
+  private buildWanganLandmarks() {
+    // --- A. ODAIBA FERRIS WHEEL (Daikanransha) at center bayfront pier (128, -2.5, 38) ---
+    const odaibaPier = new THREE.Mesh(
+      new THREE.CylinderGeometry(36, 40, 3.2, 24),
+      new THREE.MeshStandardMaterial({ color: 0x161b26, roughness: 0.82, metalness: 0.15 })
+    );
+    odaibaPier.position.set(128, -1.5, 38);
+    this.wanganGroup.add(odaibaPier);
+
+    // Illuminated waterfront pier promenade ring
+    const pierRing = new THREE.Mesh(
+      new THREE.TorusGeometry(35.8, 0.32, 8, 48),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.45, 1.55, 2.25) })
+    );
+    pierRing.rotation.x = Math.PI / 2;
+    pierRing.position.set(128, 0.25, 38);
+    this.wanganGroup.add(pierRing);
+
+    const ferrisBase = new THREE.Group();
+    ferrisBase.position.set(128, 0.0, 38);
+    ferrisBase.rotation.y = 0.35;
+
+    const legMat = new THREE.MeshStandardMaterial({ color: 0x323b4e, metalness: 0.7, roughness: 0.35 });
+    const wheelR = 40;
+    const hubY = 48;
+    for (const zSide of [-4.2, 4.2]) {
+      for (const xSpread of [-1, 1]) {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 1.1, 52, 8), legMat);
+        leg.position.set(xSpread * 11, hubY * 0.48, zSide);
+        leg.rotation.z = xSpread * 0.24;
+        ferrisBase.add(leg);
+      }
+    }
+
+    const rotor = new THREE.Group();
+    rotor.position.set(0, hubY, 0);
+    const outerNeonRim = new THREE.Mesh(
+      new THREE.TorusGeometry(wheelR, 0.62, 10, 48),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.45, 1.95, 2.55) })
+    );
+    const midNeonRim = new THREE.Mesh(
+      new THREE.TorusGeometry(wheelR * 0.68, 0.42, 8, 40),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(2.25, 0.45, 1.45) })
+    );
+    const innerNeonRim = new THREE.Mesh(
+      new THREE.TorusGeometry(wheelR * 0.34, 0.36, 8, 32),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(2.35, 1.55, 0.45) })
+    );
+    rotor.add(outerNeonRim, midNeonRim, innerNeonRim);
+
+    const spokeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.65, 0.95, 1.35) });
+    const podMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 1.9, 1.4) });
+    const spokeGeo = new THREE.CylinderGeometry(0.16, 0.16, wheelR * 2, 6);
+    const podGeo = new THREE.BoxGeometry(2.1, 2.4, 2.1);
+    for (let s = 0; s < 12; s++) {
+      const ang = (s / 12) * Math.PI;
+      const spoke = new THREE.Mesh(spokeGeo, spokeMat);
+      spoke.rotation.z = ang;
+      rotor.add(spoke);
+    }
+    for (let g = 0; g < 24; g++) {
+      const ang = (g / 24) * Math.PI * 2;
+      const pod = new THREE.Mesh(podGeo, podMat);
+      pod.position.set(Math.cos(ang) * wheelR, Math.sin(ang) * wheelR, 0);
+      rotor.add(pod);
+    }
+    ferrisBase.add(rotor);
+    this.ferrisWheelRotor = rotor;
+    this.wanganGroup.add(ferrisBase);
+
+    // --- B. TOKYO TOWER Silhouette (-142, -2.5, 295) — Iconic Illuminated Orange & White Lattice! ---
+    const towerGroup = new THREE.Group();
+    towerGroup.position.set(-142, -2.5, 295);
+
+    const towerOrangeGlow = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.35, 0.78, 0.22) });
+    const towerWhiteGlow = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.65, 1.78, 2.0) });
+    const towerDarkSteel = new THREE.MeshStandardMaterial({ color: 0x2a1816, metalness: 0.65, roughness: 0.4 });
+
+    // Alternating illuminated orange & white tapered lattice tiers
+    const tiers: Array<{ y0: number; y1: number; r0: number; r1: number; orange: boolean }> = [
+      { y0: 0, y1: 42, r0: 24, r1: 14, orange: true },
+      { y0: 42, y1: 78, r0: 14, r1: 9.2, orange: false },
+      { y0: 78, y1: 118, r0: 9.2, r1: 5.0, orange: true },
+      { y0: 118, y1: 148, r0: 5.0, r1: 2.5, orange: false },
+      { y0: 148, y1: 182, r0: 2.5, r1: 0.55, orange: true },
+    ];
+    for (const tr of tiers) {
+      const h = tr.y1 - tr.y0;
+      const tierMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(tr.r1, tr.r0, h, 4, 1, true),
+        tr.orange ? towerOrangeGlow : towerWhiteGlow
+      );
+      tierMesh.rotation.y = Math.PI / 4;
+      tierMesh.position.y = tr.y0 + h * 0.5;
+      towerGroup.add(tierMesh);
+    }
+    // Lower Main Observation Deck & Upper Top Deck
+    const mainDeck = new THREE.Mesh(new THREE.BoxGeometry(19, 6.2, 19), towerDarkSteel);
+    mainDeck.position.y = 78;
+    const mainDeckGlow = new THREE.Mesh(new THREE.BoxGeometry(19.6, 1.4, 19.6), towerOrangeGlow);
+    mainDeckGlow.position.y = 78;
+    const topDeck = new THREE.Mesh(new THREE.BoxGeometry(10.5, 4.8, 10.5), towerDarkSteel);
+    topDeck.position.y = 122;
+    const topDeckGlow = new THREE.Mesh(new THREE.BoxGeometry(11.0, 1.1, 11.0), towerWhiteGlow);
+    topDeckGlow.position.y = 122;
+    const peakBeacon = new THREE.Mesh(
+      new THREE.SphereGeometry(1.45, 10, 10),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(3.5, 0.25, 0.22) })
+    );
+    peakBeacon.position.y = 183;
+    towerGroup.add(mainDeck, mainDeckGlow, topDeck, topDeckGlow, peakBeacon);
+    this.wanganGroup.add(towerGroup);
+
+    // --- C. RAINBOW BRIDGE Suspension Span crossing northern Tokyo Bay (z = 415) ---
+    const bridgeGroup = new THREE.Group();
+    bridgeGroup.position.set(135, -2.5, 415);
+
+    const pylonMat = new THREE.MeshStandardMaterial({
+      color: 0xd4dfee,
+      emissive: 0x3b4d72,
+      emissiveIntensity: 0.72,
+      roughness: 0.42,
+      metalness: 0.35,
+    });
+    const cableGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 1.85, 2.35) });
+    const bridgeDeckGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 1.45, 0.65) });
+
+    // Twin iconic H-shaped suspension towers
+    for (const px of [-125, 125]) {
+      for (const pz of [-9, 9]) {
+        const col = new THREE.Mesh(new THREE.BoxGeometry(4.2, 86, 4.2), pylonMat);
+        col.position.set(px, 43, pz);
+        bridgeGroup.add(col);
+      }
+      for (const cy of [34, 58, 82]) {
+        const cross = new THREE.Mesh(new THREE.BoxGeometry(3.6, 3.4, 21), pylonMat);
+        cross.position.set(px, cy, 0);
+        bridgeGroup.add(cross);
+      }
+    }
+
+    // Illuminated double-deck bridge roadway spanning 520m across Tokyo Bay
+    const bridgeDeck = new THREE.Mesh(
+      new THREE.BoxGeometry(520, 4.2, 18),
+      new THREE.MeshStandardMaterial({ color: 0x1c2434, roughness: 0.65, metalness: 0.3 })
+    );
+    bridgeDeck.position.set(0, 26, 0);
+    bridgeGroup.add(bridgeDeck);
+
+    const deckStrip = new THREE.Mesh(new THREE.BoxGeometry(520, 0.75, 18.8), bridgeDeckGlowMat);
+    deckStrip.position.set(0, 28.4, 0);
+    bridgeGroup.add(deckStrip);
+
+    // Illuminated catenary main suspension cables & vertical hanger ropes
+    for (const pz of [-8.8, 8.8]) {
+      const centerCurvePts: THREE.Vector3[] = [];
+      for (let k = 0; k <= 20; k++) {
+        const u = k / 20;
+        const x = -125 + u * 250;
+        const sag = 4 * u * (1 - u);
+        const y = 84 - sag * 51;
+        centerCurvePts.push(new THREE.Vector3(x, y, pz));
+      }
+      const centerCable = new THREE.Mesh(
+        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(centerCurvePts), 28, 0.55, 6, false),
+        cableGlowMat
+      );
+      bridgeGroup.add(centerCable);
+
+      for (const side of [-1, 1]) {
+        const sideCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(side * 125, 84, pz),
+          new THREE.Vector3(side * 190, 48, pz),
+          new THREE.Vector3(side * 255, 27, pz),
+        ]);
+        bridgeGroup.add(
+          new THREE.Mesh(new THREE.TubeGeometry(sideCurve, 14, 0.52, 6, false), cableGlowMat)
+        );
+      }
+
+      // Vertical hanger cables connecting catenary to bridge deck
+      for (let x = -110; x <= 110; x += 22) {
+        const u = (x + 125) / 250;
+        const topY = 84 - 4 * u * (1 - u) * 51;
+        const h = Math.max(2, topY - 28);
+        const hanger = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, h, 4), cableGlowMat);
+        hanger.position.set(x, 28 + h * 0.5, pz);
+        bridgeGroup.add(hanger);
+      }
+    }
+    this.wanganGroup.add(bridgeGroup);
+
+    // --- D. TOKYO BAY CONTAINER PORT GANTRY CRANES (Industrial Wangan East/South Waterfront) ---
+    const craneOrangeMat = new THREE.MeshStandardMaterial({
+      color: 0xd94826,
+      emissive: 0x451208,
+      emissiveIntensity: 0.55,
+      roughness: 0.5,
       metalness: 0.55,
     });
-    const aviationRedMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.8, 0.25, 0.22) });
-    const count = 64;
-    const towers = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), towerMat, count);
-    const spires = new THREE.InstancedMesh(
-      new THREE.CylinderGeometry(0.15, 0.4, 1, 6),
-      poleMat,
-      count
-    );
-    const beacons = new THREE.InstancedMesh(
-      new THREE.SphereGeometry(0.85, 8, 8),
-      aviationRedMat,
-      count
-    );
-
-    for (let i = 0; i < count; i++) {
-      const angle = (i / count) * Math.PI * 2;
-      const radius = 420 + ((i * 43) % 185);
-      const x = 130 + Math.cos(angle) * radius;
-      const z = 40 + Math.sin(angle) * radius;
-      const w = 15 + ((i * 13) % 24);
-      const d = 15 + ((i * 19) % 22);
-      const h = 42 + ((i * 31) % 132);
-      const rotY = (i * 0.45) % Math.PI;
-
-      dummy.position.set(x, h / 2 - 2.5, z);
-      dummy.scale.set(w, h, d);
-      dummy.rotation.set(0, rotY, 0);
-      dummy.updateMatrix();
-      towers.setMatrixAt(i, dummy.matrix);
-
-      const spireH = 8 + (i % 16);
-      dummy.position.set(x, h - 2.5 + spireH / 2, z);
-      dummy.scale.set(1, spireH, 1);
-      dummy.updateMatrix();
-      spires.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(x, h - 2.5 + spireH, z);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      beacons.setMatrixAt(i, dummy.matrix);
+    const craneLampMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 1.85, 0.95) });
+    for (let c = 0; c < 5; c++) {
+      const crane = new THREE.Group();
+      crane.position.set(355 + (c % 2) * 14, -2.5, -170 + c * 52);
+      crane.rotation.y = -Math.PI * 0.5;
+      for (const sx of [-5.5, 5.5]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(1.4, 34, 1.4), craneOrangeMat);
+        leg.position.set(sx, 17, 0);
+        crane.add(leg);
+      }
+      const boom = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.2, 42), craneOrangeMat);
+      boom.position.set(0, 31, 6);
+      crane.add(boom);
+      const flood = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.8, 1.4), craneLampMat);
+      flood.position.set(0, 29.6, 14);
+      crane.add(flood);
+      this.wanganGroup.add(crane);
     }
-    this.wanganGroup.add(towers, spires, beacons);
+  }
+
+  /**
+   * Builds a secondary lower parallel Shuto Expressway commuter viaduct deck outside the main loop
+   * populated with 18 animated midnight traffic vehicles (HDR headlights + glowing crimson tail trails).
+   */
+  private buildParallelTrafficDeck(viaductMat: THREE.Material, barrierOffset: number) {
+    const N = this.sampleCount;
+    const laneCenterLat = barrierOffset + 8.6;
+    const deckHalfW = 4.2;
+    const deckYOffset = -2.2;
+
+    // Parallel commuter asphalt deck ribbon
+    const positions: number[] = [];
+    const indices: number[] = [];
+    for (let i = 0; i <= N; i++) {
+      const s = this.trackSamples[i % N];
+      const pL = s.point.clone().addScaledVector(s.rightXZ, laneCenterLat - deckHalfW);
+      const pR = s.point.clone().addScaledVector(s.rightXZ, laneCenterLat + deckHalfW);
+      const y = s.point.y + deckYOffset;
+      positions.push(pL.x, y, pL.z, pR.x, y, pR.z);
+    }
+    for (let i = 0; i < N; i++) {
+      const a = i * 2;
+      indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+    const deckGeo = new THREE.BufferGeometry();
+    deckGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    deckGeo.setIndex(indices);
+    deckGeo.computeVertexNormals();
+    const deckMesh = new THREE.Mesh(deckGeo, viaductMat);
+    this.wanganGroup.add(deckMesh);
+
+    // 18 moving midnight commuter cars (sleek dark silhouette + HDR white headlights + crimson taillight streak!)
+    const trafficCount = 18;
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: 0x0f141e,
+      metalness: 0.65,
+      roughness: 0.25,
+    });
+    const headMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.9, 3.1, 3.5) });
+    const tailMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.6, 0.28, 0.25) });
+
+    this.trafficBodyInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.85, 0.92, 4.35), bodyMat, trafficCount);
+    this.trafficHeadInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.55, 0.22, 0.35), headMat, trafficCount);
+    this.trafficTailInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.62, 0.22, 1.35), tailMat, trafficCount);
+
+    this.trafficAgents = [];
+    for (let i = 0; i < trafficCount; i++) {
+      const dir = i % 2 === 0 ? 1 : -1;
+      this.trafficAgents.push({
+        t: i / trafficCount,
+        speedT: (0.018 + (i % 5) * 0.0045) * dir,
+        laneOffset: laneCenterLat + (dir > 0 ? -1.85 : 1.85),
+        direction: dir,
+      });
+    }
+
+    this.wanganGroup.add(this.trafficBodyInst, this.trafficHeadInst, this.trafficTailInst);
+    this.updateAmbientTraffic(0);
+  }
+
+  private updateAmbientTraffic(dt: number) {
+    if (!this.trafficBodyInst || !this.trafficHeadInst || !this.trafficTailInst) return;
+    const N = this.sampleCount;
+    const d = this.trafficDummy;
+
+    for (let i = 0; i < this.trafficAgents.length; i++) {
+      const ag = this.trafficAgents[i];
+      ag.t = ((ag.t + ag.speedT * dt) % 1 + 1) % 1;
+
+      const fIdx = ag.t * N;
+      const i0 = Math.floor(fIdx) % N;
+      const i1 = (i0 + 1) % N;
+      const frac = fIdx - Math.floor(fIdx);
+      const s0 = this.trackSamples[i0];
+      const s1 = this.trackSamples[i1];
+
+      const px = THREE.MathUtils.lerp(s0.point.x, s1.point.x, frac);
+      const py = THREE.MathUtils.lerp(s0.point.y, s1.point.y, frac) - 2.2;
+      const pz = THREE.MathUtils.lerp(s0.point.z, s1.point.z, frac);
+      const rx = THREE.MathUtils.lerp(s0.rightXZ.x, s1.rightXZ.x, frac);
+      const rz = THREE.MathUtils.lerp(s0.rightXZ.z, s1.rightXZ.z, frac);
+      const tx = THREE.MathUtils.lerp(s0.tangentXZ.x, s1.tangentXZ.x, frac) * ag.direction;
+      const tz = THREE.MathUtils.lerp(s0.tangentXZ.z, s1.tangentXZ.z, frac) * ag.direction;
+
+      const cx = px + rx * ag.laneOffset;
+      const cz = pz + rz * ag.laneOffset;
+      const yaw = Math.atan2(tx, tz);
+      const fwdLen = Math.hypot(tx, tz) || 1;
+      const fx = tx / fwdLen;
+      const fz = tz / fwdLen;
+
+      d.position.set(cx, py + 0.62, cz);
+      d.rotation.set(0, yaw, 0);
+      d.scale.set(1, 1, 1);
+      d.updateMatrix();
+      this.trafficBodyInst.setMatrixAt(i, d.matrix);
+
+      d.position.set(cx + fx * 2.15, py + 0.56, cz + fz * 2.15);
+      d.updateMatrix();
+      this.trafficHeadInst.setMatrixAt(i, d.matrix);
+
+      d.position.set(cx - fx * 2.65, py + 0.6, cz - fz * 2.65);
+      d.updateMatrix();
+      this.trafficTailInst.setMatrixAt(i, d.matrix);
+    }
+
+    this.trafficBodyInst.instanceMatrix.needsUpdate = true;
+    this.trafficHeadInst.instanceMatrix.needsUpdate = true;
+    this.trafficTailInst.instanceMatrix.needsUpdate = true;
   }
 
   // =========================================================================
@@ -1638,6 +2797,84 @@ export class DriveWorld {
       sp.maxLife = 0.25 + Math.random() * 0.22;
       sp.life = sp.maxLife;
       (sp.mesh.material as THREE.MeshBasicMaterial).opacity = 1.0;
+    }
+  }
+
+  /**
+   * Advances dynamic Wangan night atmosphere: clouds, Tokyo Bay waves, wet puddle raindrop ripples,
+   * leapfrogging overhead sodium streetlamp lights, and rear crimson taillight wet-asphalt reflection.
+   */
+  public updateAtmosphere(
+    dt: number,
+    elapsedTime: number,
+    carPos: THREE.Vector3,
+    carForward: THREE.Vector3,
+    brakeIntensity: number
+  ) {
+    if (this.activeMap !== 'wangan' || !this.wanganBuilt) return;
+    this.wanganTimeUniform.value = elapsedTime;
+
+    if (this.ferrisWheelRotor) {
+      this.ferrisWheelRotor.rotation.z = elapsedTime * 0.085;
+    }
+    this.updateAmbientTraffic(dt);
+
+    // Leapfrog the 4 pooled overhead sodium PointLights to the 4 closest highway lamps around the car
+    const lampCount = this.wanganLampPositions.length;
+    if (lampCount > 0 && this.streetLampPool.length > 0) {
+      // Find top-4 nearest lamps (zero allocations via fixed 4-slot selection)
+      const bestIdx = [-1, -1, -1, -1];
+      const bestDistSq = [Infinity, Infinity, Infinity, Infinity];
+      for (let i = 0; i < lampCount; i++) {
+        const lp = this.wanganLampPositions[i];
+        const dx = lp.x - carPos.x;
+        const dz = lp.z - carPos.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq[3]) {
+          let slot = 3;
+          while (slot > 0 && dSq < bestDistSq[slot - 1]) {
+            bestDistSq[slot] = bestDistSq[slot - 1];
+            bestIdx[slot] = bestIdx[slot - 1];
+            slot--;
+          }
+          bestDistSq[slot] = dSq;
+          bestIdx[slot] = i;
+        }
+      }
+
+      for (let k = 0; k < this.streetLampPool.length; k++) {
+        const pl = this.streetLampPool[k];
+        const idx = bestIdx[k];
+        if (idx >= 0) {
+          pl.position.copy(this.wanganLampPositions[idx]);
+          const dist = Math.sqrt(bestDistSq[k]);
+          // Smooth falloff envelope so lamps sweep cleanly across the car without washing out road markings
+          const env = THREE.MathUtils.clamp(1.0 - (dist - 10) / 36, 0, 1);
+          pl.intensity = env * env * 18.5;
+        } else {
+          pl.intensity = 0;
+        }
+      }
+    }
+
+    // Rear crimson taillight glow reflecting on the wet asphalt directly behind the car (offset clear of bumper!)
+    const rearX = carPos.x - carForward.x * 3.65;
+    const rearZ = carPos.z - carForward.z * 3.65;
+    if (this.tailGlowLight) {
+      this.tailGlowLight.position.set(rearX, carPos.y + 0.42, rearZ);
+      this.tailGlowLight.intensity = 2.0 + brakeIntensity * 6.5;
+    }
+    if (this.tailGlowDecal && this.tailGlowDecalMat) {
+      const yaw = Math.atan2(carForward.x, carForward.z);
+      this.tailGlowDecal.position.set(
+        carPos.x - carForward.x * 4.15,
+        carPos.y + 0.045,
+        carPos.z - carForward.z * 4.15
+      );
+      this.tailGlowDecal.rotation.set(0, yaw, 0);
+      this.tailGlowDecalMat.opacity = 0.36 + brakeIntensity * 0.44;
+      const stretch = 1.0 + brakeIntensity * 0.25;
+      this.tailGlowDecal.scale.set(1.0 + brakeIntensity * 0.14, 1, stretch);
     }
   }
 

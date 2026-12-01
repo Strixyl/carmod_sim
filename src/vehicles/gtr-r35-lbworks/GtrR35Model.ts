@@ -7,6 +7,7 @@ import {
   createCarbonTextures,
   createContactShadowTexture,
   createGtrBadgeTexture,
+  createHeadlightCutoffTexture,
   createHoneycombGrilleTexture,
   createIntercoolerCoreTextures,
   createJapanesePlateTexture,
@@ -239,6 +240,24 @@ export class GtrCarModel implements IVehicleModel {
     this.currentPaintColor.set(initialPaint.hex);
     this.targetPaintColor.set(initialPaint.hex);
 
+    const attachGtrPaintDepthShader = (mat: THREE.MeshPhysicalMaterial) => {
+      mat.onBeforeCompile = (shader) => {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <aomap_fragment>',
+          `#include <aomap_fragment>
+          vec3 paintWorldN = (vec4(geometryNormal, 0.0) * viewMatrix).xyz;
+          paintWorldN /= max(length(paintWorldN), 0.0001);
+          float undersideAO = mix(0.62, 1.0, smoothstep(-0.45, 0.28, paintWorldN.y));
+          reflectedLight.indirectDiffuse *= undersideAO;
+          reflectedLight.indirectSpecular *= mix(0.75, 1.0, smoothstep(-0.55, 0.15, paintWorldN.y));
+          float ndotvPaint = clamp(dot(geometryNormal, geometryViewDir), 0.0, 1.0);
+          float fresnelFlop = pow(max(1.0 - ndotvPaint, 0.0001), 3.2);
+          reflectedLight.indirectSpecular *= (1.0 + fresnelFlop * 0.22);
+          reflectedLight.directDiffuse *= (0.94 + 0.06 * ndotvPaint);`
+        );
+      };
+    };
+
     this.paintMat = new THREE.MeshPhysicalMaterial({
       color: this.currentPaintColor.clone(),
       metalness: initialPaint.metalness,
@@ -252,10 +271,12 @@ export class GtrCarModel implements IVehicleModel {
       clearcoatNormalScale: new THREE.Vector2(0.032, 0.032),
       iridescence: initialPaint.iridescence ?? 0,
       iridescenceIOR: initialPaint.iridescenceIOR ?? 1.3,
-      envMapIntensity: 1.42,
+      envMapIntensity: 1.52,
     });
+    attachGtrPaintDepthShader(this.paintMat);
 
     this.roofMat = this.paintMat.clone();
+    attachGtrPaintDepthShader(this.roofMat);
 
     this.carbonMat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
@@ -748,7 +769,11 @@ export class GtrCarModel implements IVehicleModel {
       },
     ];
 
-    const bodyGeo = buildSymmetricLoft(bodyStations, 108, { capRear: true, capFront: false });
+    const bodyGeo = buildSymmetricLoft(bodyStations, 108, {
+      capRear: true,
+      capFront: false,
+      creaseIndices: [4],
+    });
     const bodyMesh = new THREE.Mesh(bodyGeo, this.paintMat);
     bodyMesh.name = 'mainBodyShell';
     bodyMesh.castShadow = true;
@@ -3391,13 +3416,14 @@ export class GtrCarModel implements IVehicleModel {
       this.chassisGroup.add(cone);
     }
 
-    // Single combined center-front non-shadow SpotLight (zero double projective spot.map overhead!)
-    const spotCenter = new THREE.SpotLight(0xeef6ff, 0, 76, Math.PI / 3.8, 0.62, 1.18);
+    // Single combined center-front non-shadow SpotLight with crisp JDM projector cutoff map
+    const spotCenter = new THREE.SpotLight(0xeef6ff, 0, 96, Math.PI / 3.5, 0.58, 1.12);
+    spotCenter.map = createHeadlightCutoffTexture();
     spotCenter.castShadow = false;
     spotCenter.visible = false;
     spotCenter.position.set(0, 0.64, 2.38);
     const spotTarget = new THREE.Object3D();
-    spotTarget.position.set(0, -0.04, 28);
+    spotTarget.position.set(0, -0.05, 34);
     this.chassisGroup.add(spotTarget);
     spotCenter.target = spotTarget;
     this.chassisGroup.add(spotCenter);
@@ -3826,7 +3852,7 @@ export class GtrCarModel implements IVehicleModel {
     this.headlightsOn = headlightsOn;
     const isOn = active && headlightsOn;
     const beamIntensity = isOn ? 0.25 : 0.0;
-    const spotIntensity = isOn ? 62 : 0;
+    const spotIntensity = isOn ? 88 : 0;
 
     for (let i = 0; i < this.headlightBeamMeshes.length; i++) {
       this.headlightBeamMeshes[i].visible = isOn;

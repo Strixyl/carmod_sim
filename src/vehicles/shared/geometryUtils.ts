@@ -8,20 +8,48 @@ export interface ZStation {
 /**
  * Builds a smooth symmetrical automotive body mesh by Catmull-Rom interpolating
  * cross-section stations along Z and mirroring across X = 0.
+ *
+ * Optional `creaseIndices` specifies profile point indices (0 < idx < profile.length - 1)
+ * where vertices are split so `computeVertexNormals()` produces razor-sharp automotive
+ * character lines & shoulder creases instead of smoothing highlights across them.
  */
 export function buildSymmetricLoft(
   stations: ZStation[],
   zSamples = 56,
-  options?: { capRear?: boolean; capFront?: boolean }
+  options?: { capRear?: boolean; capFront?: boolean; creaseIndices?: number[] }
 ): THREE.BufferGeometry {
   const capRear = options?.capRear ?? true;
   const capFront = options?.capFront ?? true;
+  const creaseSet = new Set<number>(options?.creaseIndices ?? []);
   const numPts = stations[0].profile.length;
   const curves: THREE.CatmullRomCurve3[] = [];
 
   for (let p = 0; p < numPts; p++) {
     const ctrlPts = stations.map((s) => new THREE.Vector3(s.profile[p][0], s.profile[p][1], s.z));
     curves.push(new THREE.CatmullRomCurve3(ctrlPts, false, 'centripetal', 0.45));
+  }
+
+  // Build ring topology descriptor once (handles mirrored symmetry + split hard-crease strips)
+  const ringEntries: Array<{ p: number; sign: 1 | -1; connectNext: boolean }> = [];
+  const rawSeq: Array<{ p: number; sign: 1 | -1 }> = [];
+  for (let p = 0; p < numPts; p++) {
+    rawSeq.push({ p, sign: 1 });
+  }
+  for (let p = numPts - 2; p >= 0; p--) {
+    rawSeq.push({ p, sign: -1 });
+  }
+
+  for (let idx = 0; idx < rawSeq.length; idx++) {
+    const entry = rawSeq[idx];
+    const isLast = idx === rawSeq.length - 1;
+    const isInteriorCrease = idx > 0 && !isLast && creaseSet.has(entry.p);
+    if (isInteriorCrease) {
+      // End previous smooth strip cleanly and start a fresh smooth strip at the same 3D coordinate
+      ringEntries.push({ p: entry.p, sign: entry.sign, connectNext: false });
+      ringEntries.push({ p: entry.p, sign: entry.sign, connectNext: true });
+    } else {
+      ringEntries.push({ p: entry.p, sign: entry.sign, connectNext: !isLast });
+    }
   }
 
   const sampleRing = (t: number): Array<[number, number, number]> => {
@@ -31,11 +59,10 @@ export function buildSymmetricLoft(
       rightPts.push([Math.max(0, v.x), v.y, v.z]);
     }
     const ring: Array<[number, number, number]> = [];
-    for (let p = 0; p < numPts; p++) {
-      ring.push(rightPts[p]);
-    }
-    for (let p = numPts - 2; p >= 0; p--) {
-      ring.push([-rightPts[p][0], rightPts[p][1], rightPts[p][2]]);
+    for (let j = 0; j < ringEntries.length; j++) {
+      const e = ringEntries[j];
+      const rp = rightPts[e.p];
+      ring.push([e.sign * rp[0], rp[1], rp[2]]);
     }
     return ring;
   };
@@ -61,6 +88,7 @@ export function buildSymmetricLoft(
 
   for (let i = 0; i < zSamples; i++) {
     for (let j = 0; j < ringLen - 1; j++) {
+      if (!ringEntries[j].connectNext) continue;
       const a = i * ringLen + j;
       const b = (i + 1) * ringLen + j;
       const c = (i + 1) * ringLen + (j + 1);
@@ -90,6 +118,7 @@ export function buildSymmetricLoft(
 
     const baseOffset = ringIndex * ringLen;
     for (let j = 0; j < ringLen - 1; j++) {
+      if (!ringEntries[j].connectNext) continue;
       const a = baseOffset + j;
       const b = baseOffset + j + 1;
       if (flip) {
@@ -253,6 +282,143 @@ export function createPipeMesh(
   const geo = new THREE.TubeGeometry(curve, tubularSegments, radius, radialSegments, false);
   const mesh = new THREE.Mesh(geo, material);
   mesh.castShadow = true;
+  return mesh;
+}
+
+/**
+ * Builds a contoured extruded automotive door panel skin (extending from z = 0 hinge to z = -length)
+ * with lower rocker tuck, sculpted mid-door shoulder bulge, and beveled chamfer edges.
+ */
+export function createSculptedDoorGeometry(
+  length: number,
+  height: number,
+  side: number,
+  bulge = 0.048
+): THREE.BufferGeometry {
+  const halfH = height * 0.5;
+  const o = side; // +1 left (+X), -1 right (-X)
+  const s = new THREE.Shape();
+  s.moveTo(-o * 0.055, -halfH);
+  s.lineTo(o * 0.006, -halfH + 0.015);
+  s.quadraticCurveTo(o * bulge, -halfH * 0.25, o * (bulge * 0.65), halfH * 0.45);
+  s.lineTo(-o * 0.042, halfH);
+  s.lineTo(-o * 0.105, halfH - 0.018);
+  s.lineTo(-o * 0.105, -halfH + 0.02);
+  s.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: length,
+    bevelEnabled: true,
+    bevelThickness: 0.014,
+    bevelSize: 0.011,
+    bevelSegments: 3,
+  });
+  geo.translate(0, 0, -length);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a curved motorsport monoblock multi-piston brake caliper hugging the brake rotor arc.
+ */
+export function createSculptedCaliperGeometry(
+  innerR: number,
+  outerR: number,
+  thickness: number,
+  arcRad = 0.88
+): THREE.BufferGeometry {
+  const halfA = arcRad * 0.5;
+  const segs = 14;
+  const s = new THREE.Shape();
+  for (let i = 0; i <= segs; i++) {
+    const a = -halfA + (i / segs) * arcRad;
+    const x = Math.cos(a) * outerR;
+    const y = Math.sin(a) * outerR;
+    if (i === 0) s.moveTo(x, y);
+    else s.lineTo(x, y);
+  }
+  for (let i = segs; i >= 0; i--) {
+    const a = -halfA + (i / segs) * arcRad;
+    s.lineTo(Math.cos(a) * innerR, Math.sin(a) * innerR);
+  }
+  s.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: thickness,
+    bevelEnabled: true,
+    bevelThickness: 0.008,
+    bevelSize: 0.007,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -thickness * 0.5);
+  // Rotate so the caliper arc wraps in the YZ wheel plane (hub axis along X!)
+  geo.rotateY(Math.PI / 2);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds an aerodynamic teardrop side-mirror cap using LatheGeometry.
+ */
+export function createTeardropMirrorGeometry(): THREE.BufferGeometry {
+  const pts: THREE.Vector2[] = [
+    new THREE.Vector2(0.0, -0.07),
+    new THREE.Vector2(0.032, -0.055),
+    new THREE.Vector2(0.044, -0.02),
+    new THREE.Vector2(0.043, 0.022),
+    new THREE.Vector2(0.029, 0.054),
+    new THREE.Vector2(0.008, 0.074),
+    new THREE.Vector2(0.0, 0.077),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 20);
+  geo.rotateX(Math.PI / 2);
+  geo.scale(1.62, 0.9, 1.04);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a tapered forged motorsport wheel spoke that dishes concavely inward toward the hub.
+ */
+export function createTaperedSpokeGeometry(
+  length: number,
+  innerWidth: number,
+  outerWidth: number,
+  depth: number
+): THREE.BufferGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(-innerWidth * 0.5, 0);
+  s.lineTo(innerWidth * 0.5, 0);
+  s.lineTo(outerWidth * 0.5, length);
+  s.lineTo(-outerWidth * 0.5, length);
+  s.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: 0.003,
+    bevelSize: 0.003,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -depth * 0.5);
+  geo.rotateY(Math.PI / 2);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a subtle dark recessed automotive panel shutline / body-gap spline mesh.
+ */
+export function createPanelShutlineMesh(
+  points: THREE.Vector3[],
+  material: THREE.Material,
+  radius = 0.0042,
+  segments = 20
+): THREE.Mesh {
+  const curve = new THREE.CatmullRomCurve3(points);
+  const geo = new THREE.TubeGeometry(curve, segments, radius, 6, false);
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.userData.skipCadEdges = true;
   return mesh;
 }
 

@@ -60,7 +60,7 @@ function mulberry32(seed: number): () => number {
 /**
  * Converts a periodic scalar heightfield [0..1] into a seamless tangent-space normal DataTexture.
  */
-function heightfieldToNormalTexture(
+export function heightfieldToNormalTexture(
   height: Float32Array,
   size: number,
   strength: number,
@@ -1383,42 +1383,104 @@ export function createStudioEnvironment(
 }
 
 /**
- * Generates twilight coastal expressway PMREM environment for Drive Mode.
+ * Generates high-contrast 360° Tokyo Midnight Wangan expressway PMREM environment for Drive Mode
+ * with overhead sodium highway strips, magenta-cyan urban neon reflections, and wet road bounce.
  */
 export function createDriveEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
 
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x0b1020);
+  envScene.background = new THREE.Color(0x040712);
 
-  const sunsetBand = new THREE.Mesh(
-    new THREE.PlaneGeometry(28, 4.5),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(3.1, 1.45, 0.78), side: THREE.DoubleSide })
+  // 360° Tokyo city horizon glow cylinder (warm sodium + subtle neon violet haze)
+  const horizonGeo = new THREE.CylinderGeometry(16, 16, 4.2, 32, 1, true);
+  const horizonMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0.55, 0.32, 0.58),
+    side: THREE.BackSide,
+  });
+  const horizonBand = new THREE.Mesh(horizonGeo, horizonMat);
+  horizonBand.position.set(0, 1.3, 0);
+  envScene.add(horizonBand);
+
+  // Warm Tokyo Bay skyline twilight-sodium glow band
+  const skylineGlow = new THREE.Mesh(
+    new THREE.PlaneGeometry(26, 3.6),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(2.8, 1.25, 0.72), side: THREE.DoubleSide })
   );
-  sunsetBand.position.set(0, 2.2, 13);
-  sunsetBand.rotation.y = Math.PI;
-  envScene.add(sunsetBand);
+  skylineGlow.position.set(0, 1.8, 14);
+  skylineGlow.rotation.y = Math.PI;
+  envScene.add(skylineGlow);
 
+  // Opposite skyline cool cyan-magenta reflection wall
+  const rearCityGlow = new THREE.Mesh(
+    new THREE.PlaneGeometry(24, 3.2),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.65, 1.45, 2.45), side: THREE.DoubleSide })
+  );
+  rearCityGlow.position.set(0, 1.9, -14);
+  envScene.add(rearCityGlow);
+
+  // Deep midnight sky canopy
   const skyCanopy = new THREE.Mesh(
-    new THREE.PlaneGeometry(24, 24),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.55, 0.75, 1.35), side: THREE.DoubleSide })
+    new THREE.PlaneGeometry(28, 28),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.16, 0.28, 0.62), side: THREE.DoubleSide })
   );
-  skyCanopy.position.set(0, 10, 0);
+  skyCanopy.position.set(0, 11, 0);
   skyCanopy.rotation.x = Math.PI / 2;
   envScene.add(skyCanopy);
 
+  // Twin curved overhead highway sodium light ribbons (give roofs & hoods crisp liquid streaks!)
+  for (const side of [-1, 1]) {
+    const lampRibbon = createCurvedLightbox(
+      9.4,
+      20.0,
+      Math.PI * 0.065,
+      new THREE.Color(4.6, 2.85, 1.35)
+    );
+    lampRibbon.rotation.z = Math.PI + side * 0.34;
+    envScene.add(lampRibbon);
+  }
+
+  // Discrete bright sodium highway lamps overhead
   for (let i = -2; i <= 2; i++) {
     const lamp = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.1, 3.2),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(3.6, 2.8, 1.9), side: THREE.DoubleSide })
+      new THREE.PlaneGeometry(1.15, 2.8),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(6.2, 4.1, 2.1), side: THREE.DoubleSide })
     );
-    lamp.position.set(i * 4.2, 7.5, -2);
+    lamp.position.set(i * 4.4, 8.2, (i % 2) * 2.5);
     lamp.rotation.x = Math.PI / 2;
     envScene.add(lamp);
   }
 
-  const envRT = pmrem.fromScene(envScene, 0.04);
+  // Lateral Tokyo neon billboards & expressway sign reflections (critical for car door/fender depth!)
+  const neonCards: Array<{ pos: [number, number, number]; rotY: number; size: [number, number]; col: [number, number, number] }> = [
+    { pos: [-12.5, 2.4, 3.5], rotY: Math.PI / 2, size: [9.5, 1.3], col: [0.55, 3.2, 4.6] }, // Electric cyan
+    { pos: [-12.5, 4.8, -4.5], rotY: Math.PI / 2, size: [7.0, 1.1], col: [3.8, 0.65, 1.65] }, // Neon magenta
+    { pos: [12.5, 2.3, -2.5], rotY: -Math.PI / 2, size: [10.0, 1.2], col: [4.4, 2.15, 0.78] }, // Warm amber neon
+    { pos: [12.5, 4.9, 4.5], rotY: -Math.PI / 2, size: [6.5, 1.15], col: [0.65, 2.85, 2.1] }, // Expressway green sign
+    { pos: [-9.0, 1.4, 9.5], rotY: Math.PI * 0.75, size: [5.5, 0.9], col: [3.6, 0.55, 0.72] }, // Tail-red accent
+    { pos: [9.0, 1.4, -9.5], rotY: -Math.PI * 0.25, size: [5.5, 0.9], col: [0.95, 2.2, 4.2] }, // Cool LED strip
+  ];
+  for (const c of neonCards) {
+    const card = new THREE.Mesh(
+      new THREE.PlaneGeometry(c.size[0], c.size[1]),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(c.col[0], c.col[1], c.col[2]), side: THREE.DoubleSide })
+    );
+    card.position.set(c.pos[0], c.pos[1], c.pos[2]);
+    card.rotation.y = c.rotY;
+    envScene.add(card);
+  }
+
+  // Wet asphalt ground bounce with dark specular contrast
+  const roadBounce = new THREE.Mesh(
+    new THREE.PlaneGeometry(34, 34),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.08, 0.09, 0.14), side: THREE.DoubleSide })
+  );
+  roadBounce.position.set(0, -1.4, 0);
+  roadBounce.rotation.x = -Math.PI / 2;
+  envScene.add(roadBounce);
+
+  const envRT = pmrem.fromScene(envScene, 0.03);
   envScene.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
       obj.geometry.dispose();
